@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +27,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,15 +60,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,6 +96,7 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.theme.LocalFinanceColors
 import com.example.ui.theme.MonoFontFamily
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CaptureScreen(
   state: FinanceUiState,
@@ -128,6 +137,36 @@ fun CaptureScreen(
 
   val firstPending = state.pendingScheduledRules.firstOrNull()
 
+  val scrollState = rememberScrollState()
+  val coroutineScope = rememberCoroutineScope()
+  val noteBringIntoViewRequester = remember { BringIntoViewRequester() }
+
+  var wasNoteFieldVisible by remember { mutableStateOf(state.capture.showNoteField) }
+
+  LaunchedEffect(state.capture.showNoteField) {
+    if (state.capture.showNoteField && !wasNoteFieldVisible) {
+      delay(80L)
+      scrollState.animateScrollTo(scrollState.maxValue)
+      noteBringIntoViewRequester.bringIntoView()
+      delay(160L)
+      scrollState.animateScrollTo(scrollState.maxValue)
+      noteBringIntoViewRequester.bringIntoView()
+    }
+    wasNoteFieldVisible = state.capture.showNoteField
+  }
+
+  val onNoteFocused: () -> Unit = {
+    keypadExpanded = false
+    coroutineScope.launch {
+      delay(100L)
+      scrollState.animateScrollTo(scrollState.maxValue)
+      noteBringIntoViewRequester.bringIntoView()
+      delay(200L)
+      scrollState.animateScrollTo(scrollState.maxValue)
+      noteBringIntoViewRequester.bringIntoView()
+    }
+  }
+
   BoxWithConstraints(modifier = modifier.fillMaxSize()) {
     val isWideScreen = maxWidth >= 700.dp
 
@@ -137,7 +176,7 @@ fun CaptureScreen(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
       ) {
         Column(
-          modifier = Modifier.weight(1.25f).fillMaxHeight().verticalScroll(rememberScrollState()),
+          modifier = Modifier.weight(1.25f).fillMaxHeight().verticalScroll(scrollState),
           verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
           CaptureWifiStatusBar(state = state, onClick = onOpenSyncAdmin)
@@ -182,10 +221,22 @@ fun CaptureScreen(
             note = state.capture.note,
             onOpenMerchantSheet = { showMerchantSheet = true },
             onToggleNoteField = { show ->
-              if (show) keypadExpanded = false
+              if (show) {
+                keypadExpanded = false
+                coroutineScope.launch {
+                  delay(80L)
+                  scrollState.animateScrollTo(scrollState.maxValue)
+                  noteBringIntoViewRequester.bringIntoView()
+                  delay(160L)
+                  scrollState.animateScrollTo(scrollState.maxValue)
+                  noteBringIntoViewRequester.bringIntoView()
+                }
+              }
               onToggleNoteField(show)
             },
             onNoteChange = onNoteChange,
+            noteBringIntoViewRequester = noteBringIntoViewRequester,
+            onNoteFocused = onNoteFocused,
           )
           Spacer(modifier = Modifier.height(12.dp))
         }
@@ -226,7 +277,7 @@ fun CaptureScreen(
           modifier =
             Modifier.weight(1f)
               .fillMaxWidth()
-              .verticalScroll(rememberScrollState())
+              .verticalScroll(scrollState)
               .padding(horizontal = 14.dp, vertical = 8.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -286,13 +337,25 @@ fun CaptureScreen(
             note = state.capture.note,
             onOpenMerchantSheet = { showMerchantSheet = true },
             onToggleNoteField = { show ->
-              if (show) keypadExpanded = false
+              if (show) {
+                keypadExpanded = false
+                coroutineScope.launch {
+                  delay(80L)
+                  scrollState.animateScrollTo(scrollState.maxValue)
+                  noteBringIntoViewRequester.bringIntoView()
+                  delay(160L)
+                  scrollState.animateScrollTo(scrollState.maxValue)
+                  noteBringIntoViewRequester.bringIntoView()
+                }
+              }
               onToggleNoteField(show)
             },
             onNoteChange = onNoteChange,
+            noteBringIntoViewRequester = noteBringIntoViewRequester,
+            onNoteFocused = onNoteFocused,
           )
 
-          Spacer(modifier = Modifier.height(4.dp))
+          Spacer(modifier = Modifier.height(16.dp))
         }
 
         // Fixed bottom thumb dock: Save CTA + Collapsible Integrated Keypad
@@ -1233,6 +1296,7 @@ private fun AccountSelectorStrip(
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MerchantAndNoteBar(
   isIncome: Boolean,
@@ -1242,6 +1306,8 @@ private fun MerchantAndNoteBar(
   onOpenMerchantSheet: () -> Unit,
   onToggleNoteField: (Boolean) -> Unit,
   onNoteChange: (String) -> Unit,
+  noteBringIntoViewRequester: BringIntoViewRequester? = null,
+  onNoteFocused: (() -> Unit)? = null,
 ) {
   val financeColors = LocalFinanceColors.current
   val labelPrefix = if (isIncome) "Origen / Pagador:" else "Comercio:"
@@ -1314,7 +1380,19 @@ private fun MerchantAndNoteBar(
         onValueChange = onNoteChange,
         label = { Text("Nota o descripción libre") },
         singleLine = true,
-        modifier = Modifier.fillMaxWidth().testTag("note_input_field"),
+        modifier =
+          Modifier.fillMaxWidth()
+            .testTag("note_input_field")
+            .then(
+              if (noteBringIntoViewRequester != null)
+                Modifier.bringIntoViewRequester(noteBringIntoViewRequester)
+              else Modifier
+            )
+            .onFocusChanged { focusState ->
+              if (focusState.isFocused) {
+                onNoteFocused?.invoke()
+              }
+            },
         shape = RoundedCornerShape(12.dp),
       )
     }

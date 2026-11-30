@@ -172,13 +172,13 @@ fun BalancesScreen(
           } else {
             Icon(
               imageVector = Icons.Rounded.Download,
-              contentDescription = "Descargar estado de cuenta",
+              contentDescription = "Estado cuenta",
               modifier = Modifier.size(18.dp),
               tint = financeColors.periodAccent,
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-              text = "Descargar estado de cuenta (${state.selectedPeriod.label})",
+              text = "Estado cuenta",
               style = MaterialTheme.typography.labelLarge,
               fontWeight = FontWeight.SemiBold,
               color = financeColors.periodAccent,
@@ -622,9 +622,9 @@ private fun StatisticsOverviewCard(
           Text(
             text =
               if (mayor != null) {
-                "Mayor Rubro (${state.selectedPeriod.label}): ${mayor.classificationName} — ${"%.1f".format(mayor.percentage)}%"
+                "Mayor Rubro: ${mayor.classificationName} — ${"%.1f".format(mayor.percentage)}%"
               } else {
-                "Estadísticas (${state.selectedPeriod.label}): Sin gastos aún"
+                "Estadísticas: Sin gastos aún"
               },
             style = MaterialTheme.typography.titleSmall,
           )
