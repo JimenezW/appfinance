@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -95,6 +96,7 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.theme.LocalFinanceColors
 import com.example.ui.theme.MonoFontFamily
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CaptureScreen(
   state: FinanceUiState,
@@ -1294,6 +1296,7 @@ private fun AccountSelectorStrip(
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MerchantAndNoteBar(
   isIncome: Boolean,
