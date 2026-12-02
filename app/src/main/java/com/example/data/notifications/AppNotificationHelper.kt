@@ -23,13 +23,16 @@ import com.example.R
 object AppNotificationHelper {
   const val CHANNEL_SCHEDULED_ID = "mis_finanzas_scheduled_confirmations"
   const val CHANNEL_WIFI_SYNC_ID = "mis_finanzas_wifi_sync"
+  const val CHANNEL_BUDGET_ALERTS_ID = "mis_finanzas_budget_alerts"
 
   const val EXTRA_OPEN_TAB = "com.example.EXTRA_OPEN_TAB"
   const val TAB_PROGRAMADOS = "PROGRAMADOS"
   const val TAB_ADMIN_SYNC = "ADMIN_SYNC"
+  const val TAB_PRESUPUESTO = "PRESUPUESTO"
 
   private const val NOTIFICATION_ID_SCHEDULED = 4101
   private const val NOTIFICATION_ID_WIFI_SYNC = 4102
+  private const val NOTIFICATION_ID_BUDGET_BASE = 4200
 
   fun hasNotificationPermission(context: Context): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -66,8 +69,20 @@ object AppNotificationHelper {
           description = "Confirmación de respaldo y sincronización automática al conectar a Wi-Fi"
         }
 
+    val budgetChannel =
+      NotificationChannel(
+          CHANNEL_BUDGET_ALERTS_ID,
+          "Alertas de presupuesto",
+          NotificationManager.IMPORTANCE_DEFAULT,
+        )
+        .apply {
+          description =
+            "Notificaciones cuando un rubro o el presupuesto global se acerca o supera su límite"
+        }
+
     manager.createNotificationChannel(scheduledChannel)
     manager.createNotificationChannel(syncChannel)
+    manager.createNotificationChannel(budgetChannel)
   }
 
   fun notifyPendingScheduledRules(
@@ -164,6 +179,45 @@ object AppNotificationHelper {
 
     runCatching {
       NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_WIFI_SYNC, notification)
+    }
+  }
+
+  fun notifyBudgetAlert(
+    context: Context,
+    alertKey: String,
+    title: String,
+    body: String,
+  ) {
+    if (!hasNotificationPermission(context)) return
+    ensureChannelsCreated(context)
+
+    val notificationId = NOTIFICATION_ID_BUDGET_BASE + (alertKey.hashCode() and 0x0FFF)
+    val intent =
+      Intent(context, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        putExtra(EXTRA_OPEN_TAB, TAB_PRESUPUESTO)
+      }
+    val pendingIntent =
+      PendingIntent.getActivity(
+        context,
+        notificationId,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+
+    val notification =
+      NotificationCompat.Builder(context, CHANNEL_BUDGET_ALERTS_ID)
+        .setSmallIcon(R.mipmap.ic_launcher)
+        .setContentTitle(title)
+        .setContentText(body)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        .setAutoCancel(true)
+        .setContentIntent(pendingIntent)
+        .build()
+
+    runCatching {
+      NotificationManagerCompat.from(context).notify(notificationId, notification)
     }
   }
 }

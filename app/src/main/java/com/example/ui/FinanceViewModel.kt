@@ -534,6 +534,38 @@ data class FinanceUiState(
       }
     }
 
+  /**
+   * Cumulative balance up to and including the selected fiscal period.
+   * Respects selectedAccountFilterId when an account tile is active.
+   */
+  val accumulatedBalanceUpToSelectedPeriodCents: Long by
+    lazy(LazyThreadSafetyMode.NONE) {
+      val classMap = classificationsById
+      val detMap = detailsById
+      val activeIds = activeAccounts.map { it.id }.toSet()
+      val filterAccId = selectedAccountFilterId
+      var total = 0L
+      allTransactions
+        .filter { it.effectivePeriodKey() <= selectedPeriod.key }
+        .forEach { tx ->
+          val deltas =
+            com.example.domain.WithdrawalTransferRule.computeAccountBalanceDeltas(
+              tx = tx,
+              classificationsById = classMap,
+              detailsById = detMap,
+              accounts = allAccounts,
+            )
+          deltas.forEach { (accId, delta) ->
+            if (filterAccId != null) {
+              if (accId == filterAccId) total += delta
+            } else if (accId in activeIds) {
+              total += delta
+            }
+          }
+        }
+      total
+    }
+
   val expenseBreakdown: List<CategoryStat> by
     lazy(LazyThreadSafetyMode.NONE) { buildBreakdown(TransactionTypes.GASTO_UUID, periodExpenseCents) }
 
@@ -576,7 +608,8 @@ data class FinanceUiState(
     lazy(LazyThreadSafetyMode.NONE) {
       val todayEpoch = FiscalPeriodCalculator.todayEpochDay()
       val todayYmd = FiscalPeriodCalculator.epochDayToYmd(todayEpoch)
-      val daysInMonth = FiscalPeriodCalculator.daysInMonth(todayYmd.year, todayYmd.month)
+      val (prevYear, prevMonth) =
+        if (todayYmd.month == 1) (todayYmd.year - 1) to 12 else todayYmd.year to (todayYmd.month - 1)
       val classMap = classificationsById
       val detMap = detailsById
       val accMap = accountsById
@@ -584,32 +617,53 @@ data class FinanceUiState(
       allScheduledRules
         .filter { it.isActive }
         .mapNotNull { rule ->
-          val targetDay =
-            if (rule.isEndOfMonth) daysInMonth else rule.dayOfMonth.coerceIn(1, daysInMonth)
-          val targetEpoch =
-            FiscalPeriodCalculator.ymdToEpochDay(todayYmd.year, todayYmd.month, targetDay)
-          val targetPeriod = FiscalPeriodCalculator.computeFiscalPeriod(targetEpoch)
-          val isConfirmed = rule.lastConfirmedPeriodKey == targetPeriod.key
           val isSnoozed =
             rule.snoozedUntilEpochDay != null && rule.snoozedUntilEpochDay > todayEpoch
-          val isWithinWindow =
-            targetDay <= todayYmd.day + 2 || rule.isEndOfMonth && todayYmd.day >= daysInMonth - 2
+          if (isSnoozed) return@mapNotNull null
 
-          if (!isConfirmed && !isSnoozed && isWithinWindow) {
-            val dayDesc =
-              if (rule.isEndOfMonth) "Fin de mes"
-              else if (rule.dayOfMonth == 15) "Día 15 quincenal"
-              else "Día ${rule.dayOfMonth} mensual"
-            PendingRuleDisplay(
-              rule = rule,
-              classificationName = classMap[rule.classificationId]?.name ?: "",
-              detailName = detMap[rule.detailId]?.name ?: "",
-              accountShortLabel = accMap[rule.accountId]?.shortLabel ?: "Cuenta",
-              targetEpochDay = targetEpoch,
-              targetFiscalPeriod = targetPeriod,
-              scheduleDescription = dayDesc,
-            )
-          } else null
+          val curDaysInMonth = FiscalPeriodCalculator.daysInMonth(todayYmd.year, todayYmd.month)
+          val curTargetDay =
+            if (rule.isEndOfMonth) curDaysInMonth else rule.dayOfMonth.coerceIn(1, curDaysInMonth)
+          val curTargetEpoch =
+            FiscalPeriodCalculator.ymdToEpochDay(todayYmd.year, todayYmd.month, curTargetDay)
+          val curTargetPeriod = FiscalPeriodCalculator.computeFiscalPeriod(curTargetEpoch)
+          val curConfirmed = rule.lastConfirmedPeriodKey == curTargetPeriod.key
+          val curInWindow =
+            curTargetDay <= todayYmd.day + 2 || (rule.isEndOfMonth && todayYmd.day >= curDaysInMonth - 2)
+
+          val (selectedEpoch, selectedPeriod) =
+            if (!curConfirmed && curInWindow) {
+              curTargetEpoch to curTargetPeriod
+            } else {
+              val prevDaysInMonth = FiscalPeriodCalculator.daysInMonth(prevYear, prevMonth)
+              val prevTargetDay =
+                if (rule.isEndOfMonth) prevDaysInMonth
+                else rule.dayOfMonth.coerceIn(1, prevDaysInMonth)
+              val prevTargetEpoch =
+                FiscalPeriodCalculator.ymdToEpochDay(prevYear, prevMonth, prevTargetDay)
+              val prevTargetPeriod = FiscalPeriodCalculator.computeFiscalPeriod(prevTargetEpoch)
+              val prevConfirmed = rule.lastConfirmedPeriodKey == prevTargetPeriod.key
+              val recentlyMissed = (todayEpoch - prevTargetEpoch) in 0L..15L
+              if (!prevConfirmed && recentlyMissed && prevTargetPeriod.key != curTargetPeriod.key) {
+                prevTargetEpoch to prevTargetPeriod
+              } else {
+                return@mapNotNull null
+              }
+            }
+
+          val dayDesc =
+            if (rule.isEndOfMonth) "Fin de mes"
+            else if (rule.dayOfMonth == 15) "Día 15 quincenal"
+            else "Día ${rule.dayOfMonth} mensual"
+          PendingRuleDisplay(
+            rule = rule,
+            classificationName = classMap[rule.classificationId]?.name ?: "",
+            detailName = detMap[rule.detailId]?.name ?: "",
+            accountShortLabel = accMap[rule.accountId]?.shortLabel ?: "Cuenta",
+            targetEpochDay = selectedEpoch,
+            targetFiscalPeriod = selectedPeriod,
+            scheduleDescription = dayDesc,
+          )
         }
     }
 
@@ -701,15 +755,24 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
       repository.classifications,
       repository.details,
       repository.accounts,
-      combine(repository.merchants, repository.scheduledRules) { m, r -> m to r },
-    ) { types, classifications, details, accounts, merchantsAndRules ->
+      combine(
+        repository.merchants,
+        repository.scheduledRules,
+        repository.budgets,
+        repository.budgetItems,
+      ) { m, r, b, bi ->
+        CatalogExtrasSnapshot(merchants = m, rules = r, budgets = b, budgetItems = bi)
+      },
+    ) { types, classifications, details, accounts, extras ->
       CatalogSnapshot(
         types = types,
         classifications = classifications,
         details = details,
         accounts = accounts,
-        merchants = merchantsAndRules.first,
-        rules = merchantsAndRules.second,
+        merchants = extras.merchants,
+        rules = extras.rules,
+        budgets = extras.budgets,
+        budgetItems = extras.budgetItems,
       )
     }
 
@@ -773,6 +836,8 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
           allAccounts = catalogs.accounts,
           allMerchants = catalogs.merchants,
           allScheduledRules = catalogs.rules,
+          allBudgets = catalogs.budgets,
+          allBudgetItems = catalogs.budgetItems,
           allTransactions = txs,
           selectedPeriod = controls.period,
           selectedAccountFilterId = controls.accountFilterId,
@@ -1076,24 +1141,29 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
-  fun saveCapturedTransaction() {
-    val state = uiState.value
-    if (!state.canSaveCapture) return
-    val classId = state.effectiveClassificationId ?: return
-    val detailId = state.effectiveDetailId ?: return
-    val accountId = state.effectiveAccountId ?: return
-    val amountCents = state.capture.amountCents
-    val fiscalPeriod = state.capture.fiscalPeriod
-    val merchant = state.capture.merchantName.trim().ifEmpty { null }
-    val note = state.capture.note.trim().ifEmpty { null }
-    val now = System.currentTimeMillis()
-    val resolvedTypeId = TransactionTypes.uuidForCode(TransactionTypes.codeFor(state.capture.typeId))
+  private val notifiedBudgetAlerts = mutableMapOf<String, com.example.domain.BudgetAlertStatus>()
+
+  private fun buildValidatedTransaction(
+    state: FinanceUiState,
+    operationEpochDay: Long,
+    fiscalPeriod: FiscalPeriod,
+    typeId: String,
+    classificationId: String,
+    detailId: String,
+    accountId: String,
+    amountCents: Long,
+    merchantName: String?,
+    note: String?,
+  ): Pair<FinanceTransactionEntity, Boolean>? {
+    val resolvedTypeId = TransactionTypes.uuidForCode(TransactionTypes.codeFor(typeId))
+    val className = state.classificationsById[classificationId]?.name
+    val detailName = state.detailsById[detailId]?.name
 
     val isWithdrawal =
       com.example.domain.WithdrawalTransferRule.isWithdrawalHierarchy(
         typeId = resolvedTypeId,
-        classificationName = state.classificationsById[classId]?.name,
-        detailName = state.detailsById[detailId]?.name,
+        classificationName = className,
+        detailName = detailName,
       )
     if (isWithdrawal) {
       val resolvedAccounts =
@@ -1105,15 +1175,15 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         _snackbarMessages.tryEmit(
           "Cuenta inválida para Retiro: selecciona una cuenta de Débito o Efectivo"
         )
-        return
+        return null
       }
     }
 
     val isValesIncome =
       com.example.domain.WithdrawalTransferRule.isValesIncomeHierarchy(
         typeId = resolvedTypeId,
-        classificationName = state.classificationsById[classId]?.name,
-        detailName = state.detailsById[detailId]?.name,
+        classificationName = className,
+        detailName = detailName,
       )
     val effectiveAccountIdToSave =
       if (isValesIncome) {
@@ -1123,30 +1193,141 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         accountId
       }
 
+    val now = System.currentTimeMillis()
     val tx =
       FinanceTransactionEntity(
         id = UUID.randomUUID().toString(),
         createdAtMillis = now,
-        operationEpochDay = state.capture.operationEpochDay,
+        operationEpochDay = operationEpochDay,
         fiscalPeriodKey = fiscalPeriod.key,
         fiscalPeriodLabel = fiscalPeriod.label,
         typeId = resolvedTypeId,
-        classificationId = classId,
+        classificationId = classificationId,
         detailId = detailId,
         accountId = effectiveAccountIdToSave,
-        merchantName = merchant,
+        merchantName = merchantName,
         amountCents = amountCents,
         note = note,
         updatedAtMillis = now,
         syncStatus = SyncStatus.PENDING,
         syncedAtMillis = null,
       )
+    return tx to isWithdrawal
+  }
+
+  private fun checkAndNotifyBudgetAlerts(
+    state: FinanceUiState,
+    savedTx: FinanceTransactionEntity,
+  ) {
+    if (!TransactionTypes.isExpense(savedTx.typeId) || state.isWithdrawalTransaction(savedTx)) {
+      return
+    }
+    val period = FiscalPeriodCalculator.computeFiscalPeriod(savedTx.operationEpochDay)
+    val summary =
+      com.example.domain.BudgetEngine.evaluatePeriod(
+        period = period,
+        budgets = state.allBudgets,
+        budgetItems = state.allBudgetItems,
+        transactions = state.allTransactions + savedTx,
+        classifications = state.allClassifications,
+        details = state.allDetails,
+        scheduledRules = state.allScheduledRules,
+      )
+    val appCtx = getApplication<Application>()
+
+    val categoryEval =
+      summary.categoryEvaluations.firstOrNull { it.classificationId == savedTx.classificationId }
+    if (categoryEval != null && categoryEval.alertStatus != com.example.domain.BudgetAlertStatus.OK) {
+      val alertKey = "${period.key}:${categoryEval.classificationId}"
+      val prevStatus = notifiedBudgetAlerts[alertKey]
+      val shouldNotify =
+        prevStatus == null ||
+          (prevStatus == com.example.domain.BudgetAlertStatus.WARNING &&
+            categoryEval.alertStatus == com.example.domain.BudgetAlertStatus.EXCEEDED)
+      if (shouldNotify) {
+        notifiedBudgetAlerts[alertKey] = categoryEval.alertStatus
+        val pct = categoryEval.consumedPercent.toInt()
+        val spentText = FiscalPeriodCalculator.formatMxn(categoryEval.spentCents)
+        val limitText = FiscalPeriodCalculator.formatMxn(categoryEval.effectiveBudgetCents)
+        val title =
+          if (categoryEval.alertStatus == com.example.domain.BudgetAlertStatus.EXCEEDED) {
+            "Presupuesto excedido: ${categoryEval.classificationName}"
+          } else {
+            "Presupuesto al límite: ${categoryEval.classificationName}"
+          }
+        val body =
+          "Llevas $spentText de $limitText ($pct%) en ${period.label}."
+        com.example.data.notifications.AppNotificationHelper.notifyBudgetAlert(
+          context = appCtx,
+          alertKey = alertKey,
+          title = title,
+          body = body,
+        )
+      }
+    }
+
+    if (summary.totalBudgetedCents > 0L &&
+      summary.globalAlertStatus != com.example.domain.BudgetAlertStatus.OK
+    ) {
+      val globalKey = "${period.key}:GLOBAL"
+      val prevGlobal = notifiedBudgetAlerts[globalKey]
+      val shouldNotifyGlobal =
+        prevGlobal == null ||
+          (prevGlobal == com.example.domain.BudgetAlertStatus.WARNING &&
+            summary.globalAlertStatus == com.example.domain.BudgetAlertStatus.EXCEEDED)
+      if (shouldNotifyGlobal) {
+        notifiedBudgetAlerts[globalKey] = summary.globalAlertStatus
+        val pct = summary.globalConsumedPercent.toInt()
+        val spentText = FiscalPeriodCalculator.formatMxn(summary.totalSpentCents)
+        val limitText = FiscalPeriodCalculator.formatMxn(summary.totalBudgetedCents)
+        val title =
+          if (summary.globalAlertStatus == com.example.domain.BudgetAlertStatus.EXCEEDED) {
+            "Presupuesto global excedido"
+          } else {
+            "Presupuesto global cerca del límite"
+          }
+        val body = "Gasto acumulado: $spentText de $limitText ($pct%) en ${period.label}."
+        com.example.data.notifications.AppNotificationHelper.notifyBudgetAlert(
+          context = appCtx,
+          alertKey = globalKey,
+          title = title,
+          body = body,
+        )
+      }
+    }
+  }
+
+  fun saveCapturedTransaction() {
+    val state = uiState.value
+    if (!state.canSaveCapture) return
+    val classId = state.effectiveClassificationId ?: return
+    val detailId = state.effectiveDetailId ?: return
+    val accountId = state.effectiveAccountId ?: return
+    val amountCents = state.capture.amountCents
+    val fiscalPeriod = state.capture.fiscalPeriod
+    val merchant = state.capture.merchantName.trim().ifEmpty { null }
+    val note = state.capture.note.trim().ifEmpty { null }
+
+    val (tx, isWithdrawal) =
+      buildValidatedTransaction(
+        state = state,
+        operationEpochDay = state.capture.operationEpochDay,
+        fiscalPeriod = fiscalPeriod,
+        typeId = state.capture.typeId,
+        classificationId = classId,
+        detailId = detailId,
+        accountId = accountId,
+        amountCents = amountCents,
+        merchantName = merchant,
+        note = note,
+      ) ?: return
 
     viewModelScope.launch {
       if (merchant != null) {
         repository.ensureMerchantExists(merchant)
       }
       repository.recordTransaction(tx)
+      checkAndNotifyBudgetAlerts(state, tx)
       val formatted = FiscalPeriodCalculator.formatMxn(amountCents)
       val message =
         if (isWithdrawal) {
@@ -1165,29 +1346,30 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
 
   // --- Scheduled Rules Actions ---
   fun confirmPendingRule(pending: PendingRuleDisplay, overrideAmountCents: Long? = null) {
+    val state = uiState.value
     val amount = overrideAmountCents ?: pending.rule.amountCents
     if (amount <= 0L) return
-    val now = System.currentTimeMillis()
-    val tx =
-      FinanceTransactionEntity(
-        id = UUID.randomUUID().toString(),
-        createdAtMillis = now,
+    val merchant = (pending.rule.merchantName ?: pending.rule.title).trim().ifEmpty { null }
+    val (tx, _) =
+      buildValidatedTransaction(
+        state = state,
         operationEpochDay = pending.targetEpochDay,
-        fiscalPeriodKey = pending.targetFiscalPeriod.key,
-        fiscalPeriodLabel = pending.targetFiscalPeriod.label,
+        fiscalPeriod = pending.targetFiscalPeriod,
         typeId = pending.rule.typeId,
         classificationId = pending.rule.classificationId,
         detailId = pending.rule.detailId,
         accountId = pending.rule.accountId,
-        merchantName = pending.rule.merchantName ?: pending.rule.title,
         amountCents = amount,
+        merchantName = merchant,
         note = "Confirmado de programado: ${pending.rule.title}",
-        updatedAtMillis = now,
-        syncStatus = SyncStatus.PENDING,
-        syncedAtMillis = null,
-      )
+      ) ?: return
+
     viewModelScope.launch {
+      if (merchant != null) {
+        repository.ensureMerchantExists(merchant)
+      }
       repository.confirmScheduledRule(pending.rule, tx, pending.targetFiscalPeriod.key)
+      checkAndNotifyBudgetAlerts(state, tx)
       _snackbarMessages.tryEmit(
         "Confirmado: ${pending.rule.title} (${FiscalPeriodCalculator.formatMxn(amount)})"
       )
@@ -1196,34 +1378,46 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
   }
 
   fun confirmRuleImmediately(rule: ScheduledRuleEntity, overrideAmountCents: Long? = null) {
+    val state = uiState.value
     val amount = overrideAmountCents ?: rule.amountCents
     if (amount <= 0L) return
     val today = FiscalPeriodCalculator.todayEpochDay()
-    val period = FiscalPeriodCalculator.computeFiscalPeriod(today)
-    val now = System.currentTimeMillis()
-    val tx =
-      FinanceTransactionEntity(
-        id = UUID.randomUUID().toString(),
-        createdAtMillis = now,
+    val pendingMatch = state.pendingScheduledRules.firstOrNull { it.rule.id == rule.id }
+    val targetPeriod =
+      if (pendingMatch != null) {
+        pendingMatch.targetFiscalPeriod
+      } else {
+        val todayYmd = FiscalPeriodCalculator.epochDayToYmd(today)
+        val daysInMonth = FiscalPeriodCalculator.daysInMonth(todayYmd.year, todayYmd.month)
+        val targetDay = if (rule.isEndOfMonth) daysInMonth else rule.dayOfMonth.coerceIn(1, daysInMonth)
+        val targetEpoch = FiscalPeriodCalculator.ymdToEpochDay(todayYmd.year, todayYmd.month, targetDay)
+        FiscalPeriodCalculator.computeFiscalPeriod(targetEpoch)
+      }
+    val merchant = (rule.merchantName ?: rule.title).trim().ifEmpty { null }
+    val (tx, _) =
+      buildValidatedTransaction(
+        state = state,
         operationEpochDay = today,
-        fiscalPeriodKey = period.key,
-        fiscalPeriodLabel = period.label,
+        fiscalPeriod = targetPeriod,
         typeId = rule.typeId,
         classificationId = rule.classificationId,
         detailId = rule.detailId,
         accountId = rule.accountId,
-        merchantName = rule.merchantName ?: rule.title,
         amountCents = amount,
+        merchantName = merchant,
         note = "Confirmado de programado: ${rule.title}",
-        updatedAtMillis = now,
-        syncStatus = SyncStatus.PENDING,
-        syncedAtMillis = null,
-      )
+      ) ?: return
+
     viewModelScope.launch {
-      repository.confirmScheduledRule(rule, tx, period.key)
+      if (merchant != null) {
+        repository.ensureMerchantExists(merchant)
+      }
+      repository.confirmScheduledRule(rule, tx, targetPeriod.key)
+      checkAndNotifyBudgetAlerts(state, tx)
       _snackbarMessages.tryEmit(
         "Confirmado: ${rule.title} (${FiscalPeriodCalculator.formatMxn(amount)})"
       )
+      selectedPeriod.value = targetPeriod
     }
   }
 
@@ -1836,6 +2030,13 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
   }
 }
 
+private data class CatalogExtrasSnapshot(
+  val merchants: List<MerchantEntity>,
+  val rules: List<ScheduledRuleEntity>,
+  val budgets: List<BudgetEntity>,
+  val budgetItems: List<BudgetItemEntity>,
+)
+
 private data class CatalogSnapshot(
   val types: List<TransactionTypeEntity>,
   val classifications: List<ClassificationEntity>,
@@ -1843,6 +2044,8 @@ private data class CatalogSnapshot(
   val accounts: List<AccountEntity>,
   val merchants: List<MerchantEntity>,
   val rules: List<ScheduledRuleEntity>,
+  val budgets: List<BudgetEntity>,
+  val budgetItems: List<BudgetItemEntity>,
 )
 
 private data class FilterControlsSnapshot(

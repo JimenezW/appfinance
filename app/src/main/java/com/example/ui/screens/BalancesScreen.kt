@@ -139,7 +139,7 @@ fun BalancesScreen(
       item {
         HeroTotalBalanceCard(
           periodNetBalanceCents = state.periodNetBalanceCents,
-          totalAvailableCents = state.totalBalanceCents,
+          totalAvailableCents = state.accumulatedBalanceUpToSelectedPeriodCents,
           periodIncomeCents = state.periodIncomeCents,
           periodExpenseCents = state.periodExpenseCents,
         )

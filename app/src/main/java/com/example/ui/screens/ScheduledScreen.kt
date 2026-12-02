@@ -665,8 +665,7 @@ private fun ScheduledRuleEditorSheet(
 
       RuleSelectorCard(
         label = "Cuenta",
-        value = selectedAccount?.let { "${it.shortLabel} · ${FiscalPeriodCalculator.formatMxn(it.balanceCents)}" }
-          ?: "Seleccionar",
+        value = selectedAccount?.shortLabel ?: "Seleccionar",
         count = state.activeAccounts.size,
         accentColor = accentColor,
         containerColor = containerColor,
@@ -750,7 +749,6 @@ private fun ScheduledRuleEditorSheet(
           PickerOption(
             id = it.id,
             title = it.name,
-            subtitle = "Saldo: ${FiscalPeriodCalculator.formatMxn(it.balanceCents)}",
           )
         },
       selectedId = accountId,

@@ -226,6 +226,8 @@ fun MisFinanzasApp(
         viewModel.openAdminSection(AdminSubSection.SCHEDULED)
       com.example.data.notifications.AppNotificationHelper.TAB_ADMIN_SYNC ->
         viewModel.openAdminSection(AdminSubSection.BACKUP)
+      com.example.data.notifications.AppNotificationHelper.TAB_PRESUPUESTO ->
+        viewModel.selectTab(MainTab.PRESUPUESTO)
     }
   }
 
