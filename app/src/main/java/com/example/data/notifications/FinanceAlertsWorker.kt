@@ -177,16 +177,17 @@ object FinanceAlertEvaluator {
 
     val categoriesToCheck =
       if (focusClassificationId != null) {
-        summary.categoryEvaluations.filter { it.classificationId == focusClassificationId }
+        summary.categories.filter { it.classificationId == focusClassificationId }
       } else {
-        summary.categoryEvaluations
+        summary.categories
       }
 
     categoriesToCheck.forEach { categoryEval ->
       if (categoryEval.alertStatus == BudgetAlertStatus.OK) return@forEach
       val alertKey = "${period.key}:${categoryEval.classificationId}"
       val prefKey = "$PREFIX_BUDGET_ALERT$alertKey"
-      val prevStatus = prefs.getString(prefKey, null)?.let { runCatching { BudgetAlertStatus.valueOf(it) }.getOrNull() }
+      val prevStatus =
+        prefs.getString(prefKey, null)?.let { runCatching { BudgetAlertStatus.valueOf(it) }.getOrNull() }
       val shouldNotify =
         prevStatus == null ||
           (prevStatus == BudgetAlertStatus.WARNING && categoryEval.alertStatus == BudgetAlertStatus.EXCEEDED)
@@ -211,19 +212,20 @@ object FinanceAlertEvaluator {
       }
     }
 
-    if (summary.totalBudgetedCents > 0L && summary.globalAlertStatus != BudgetAlertStatus.OK) {
+    if (summary.totalEffectiveBudgetCents > 0L && summary.overallAlertStatus != BudgetAlertStatus.OK) {
       val globalKey = "${period.key}:GLOBAL"
       val prefKey = "$PREFIX_BUDGET_ALERT$globalKey"
-      val prevGlobal = prefs.getString(prefKey, null)?.let { runCatching { BudgetAlertStatus.valueOf(it) }.getOrNull() }
+      val prevGlobal =
+        prefs.getString(prefKey, null)?.let { runCatching { BudgetAlertStatus.valueOf(it) }.getOrNull() }
       val shouldNotifyGlobal =
         prevGlobal == null ||
-          (prevGlobal == BudgetAlertStatus.WARNING && summary.globalAlertStatus == BudgetAlertStatus.EXCEEDED)
+          (prevGlobal == BudgetAlertStatus.WARNING && summary.overallAlertStatus == BudgetAlertStatus.EXCEEDED)
       if (shouldNotifyGlobal) {
-        val pct = summary.globalConsumedPercent.toInt()
+        val pct = summary.totalConsumedPercent.toInt()
         val spentText = FiscalPeriodCalculator.formatMxn(summary.totalSpentCents)
-        val limitText = FiscalPeriodCalculator.formatMxn(summary.totalBudgetedCents)
+        val limitText = FiscalPeriodCalculator.formatMxn(summary.totalEffectiveBudgetCents)
         val title =
-          if (summary.globalAlertStatus == BudgetAlertStatus.EXCEEDED) {
+          if (summary.overallAlertStatus == BudgetAlertStatus.EXCEEDED) {
             "Presupuesto global excedido"
           } else {
             "Presupuesto global cerca del límite"
@@ -235,7 +237,7 @@ object FinanceAlertEvaluator {
           title = title,
           body = body,
         )
-        prefs.edit().putString(prefKey, summary.globalAlertStatus.name).apply()
+        prefs.edit().putString(prefKey, summary.overallAlertStatus.name).apply()
       }
     }
   }
