@@ -345,7 +345,7 @@ fun SyncAndExportView(
             ) {
               Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(modifier = Modifier.width(6.dp))
-              Text("Descargar histórico completo (desde 0)")
+              Text("Descargar histórico")
             }
 
             val latestDiagnostic =
@@ -613,7 +613,7 @@ fun SyncAndExportView(
           }
         }
       } else {
-        items(state.syncQueueHistory.take(25), key = { it.id }) { qItem ->
+        items(state.syncQueueHistory.take(3), key = { it.id }) { qItem ->
           SyncQueueItemCard(item = qItem)
         }
       }
