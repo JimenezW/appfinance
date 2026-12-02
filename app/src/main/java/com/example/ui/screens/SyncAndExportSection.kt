@@ -287,7 +287,12 @@ fun SyncAndExportView(
               Switch(
                 checked = state.syncSettings.autoSyncOnWifi,
                 onCheckedChange = { enabled ->
-                  onSaveSyncConfig(apiUrlInput, authTokenInput, enabled, deviceLabelInput)
+                  onSaveSyncConfig(
+                    state.syncSettings.apiEndpointUrl,
+                    authTokenInput,
+                    enabled,
+                    deviceLabelInput,
+                  )
                 },
                 modifier = Modifier.testTag("auto_wifi_sync_switch"),
               )
