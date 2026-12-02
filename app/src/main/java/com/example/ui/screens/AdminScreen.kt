@@ -304,7 +304,7 @@ private fun AdminHubView(
                 )
                 Column {
                   Text(
-                    text = "Sincronización automática al detectar Wi-Fi",
+                    text = "Sincronización automática",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color =

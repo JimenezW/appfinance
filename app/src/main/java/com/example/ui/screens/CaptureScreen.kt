@@ -1446,12 +1446,12 @@ private fun SaveTransactionButton(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MerchantPickerBottomSheet(
+internal fun MerchantPickerBottomSheet(
   isIncome: Boolean,
   merchants: List<MerchantEntity>,
   usageCountFor: (MerchantEntity) -> Int,
   currentValue: String,
-  onTogglePinMerchant: (String) -> Unit,
+  onTogglePinMerchant: ((String) -> Unit)? = null,
   onDismiss: () -> Unit,
   onSelectMerchant: (String) -> Unit,
 ) {
@@ -1555,16 +1555,18 @@ private fun MerchantPickerBottomSheet(
                 }
               }
               Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onTogglePinMerchant(m.id) }) {
-                  Icon(
-                    imageVector =
-                      if (m.isPinned) Icons.Rounded.Star else Icons.Outlined.StarOutline,
-                    contentDescription =
-                      if (m.isPinned) "Quitar de favoritos" else "Fijar comercio favorito",
-                    tint =
-                      if (m.isPinned) financeColors.pendingAccent
-                      else MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
+                if (onTogglePinMerchant != null) {
+                  IconButton(onClick = { onTogglePinMerchant(m.id) }) {
+                    Icon(
+                      imageVector =
+                        if (m.isPinned) Icons.Rounded.Star else Icons.Outlined.StarOutline,
+                      contentDescription =
+                        if (m.isPinned) "Quitar de favoritos" else "Fijar comercio favorito",
+                      tint =
+                        if (m.isPinned) financeColors.pendingAccent
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
                 }
                 if (selected) {
                   Icon(

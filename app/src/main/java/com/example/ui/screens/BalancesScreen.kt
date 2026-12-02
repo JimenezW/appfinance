@@ -882,6 +882,7 @@ private fun EditTransactionBottomSheet(
   var noteText by remember { mutableStateOf(item.entity.note ?: "") }
   var selectedAccountId by remember { mutableStateOf(item.entity.accountId) }
   var showDatePicker by remember { mutableStateOf(false) }
+  var showMerchantPicker by remember { mutableStateOf(false) }
   var confirmDelete by remember { mutableStateOf(false) }
 
   val parsedCents = FiscalPeriodCalculator.parseAmountToCents(amountText)
@@ -1012,15 +1013,48 @@ private fun EditTransactionBottomSheet(
         }
       }
 
-      OutlinedTextField(
-        value = merchantText,
-        onValueChange = { if (isEditable) merchantText = it },
-        enabled = isEditable,
-        label = { Text("Comercio / Origen") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+      Text(
+        text =
+          if (TransactionTypes.isIncome(item.entity.typeId)) "Origen / Pagador"
+          else "Comercio / Proveedor",
+        style = MaterialTheme.typography.labelMedium,
       )
+      Surface(
+        onClick = { if (isEditable) showMerchantPicker = true },
+        enabled = isEditable,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, financeColors.cardBorder),
+        modifier = Modifier.fillMaxWidth().testTag("edit_tx_merchant_picker"),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text =
+              merchantText.ifBlank {
+                if (isEditable) "Seleccionar o escribir comercio..." else "Sin comercio"
+              },
+            style = MaterialTheme.typography.bodyLarge,
+            color =
+              if (merchantText.isNotBlank()) MaterialTheme.colorScheme.onSurface
+              else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+          )
+          if (isEditable) {
+            Icon(
+              imageVector = Icons.Rounded.Search,
+              contentDescription = "Elegir comercio",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        }
+      }
 
       OutlinedTextField(
         value = noteText,
@@ -1072,6 +1106,20 @@ private fun EditTransactionBottomSheet(
       initialEpochDay = epochDay,
       onDismiss = { showDatePicker = false },
       onDateSelected = { epochDay = it },
+    )
+  }
+
+  if (showMerchantPicker) {
+    MerchantPickerBottomSheet(
+      isIncome = TransactionTypes.isIncome(item.entity.typeId),
+      merchants = state.activeMerchants,
+      usageCountFor = { state.merchantUsageCount(it.name) },
+      currentValue = merchantText,
+      onDismiss = { showMerchantPicker = false },
+      onSelectMerchant = {
+        merchantText = it
+        showMerchantPicker = false
+      },
     )
   }
 
