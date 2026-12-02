@@ -191,6 +191,9 @@ class SyncManager(
               activeSettings =
                 activeSettings.copy(
                   isDeviceEnrolled = true,
+                  isDeviceRevoked = false,
+                  enrollmentToken = "",
+                  apiAuthToken = "",
                   lastSuccessfulSyncMillis = now,
                   lastAttemptMillis = now,
                   lastSyncMessage = msg,
@@ -317,6 +320,9 @@ class SyncManager(
           dao.upsertSyncSettings(
             settings.copy(
               isDeviceEnrolled = true,
+              isDeviceRevoked = false,
+              enrollmentToken = "",
+              apiAuthToken = "",
               lastSuccessfulSyncMillis = now,
               lastAttemptMillis = now,
               lastSyncServerMillis = pullResult.serverTimestampMillis ?: settings.lastSyncServerMillis,
@@ -734,8 +740,12 @@ class SyncManager(
           "Firma criptográfica inválida (401). Verifica la configuración de llave del dispositivo."
         "DEVICE_REVOKED" ->
           "Dispositivo revocado (403). Se detuvo la sincronización automática."
+        "DEVICE_PENDING_APPROVAL" ->
+          "Dispositivo pendiente de aprobación (403). Aprueba este Device ID desde el administrador web."
+        "ENROLLMENT_TOKEN_EXPIRED" ->
+          "El código de vinculación expiró (403). Genera un código nuevo en el administrador web."
         "INVALID_ENROLLMENT_TOKEN" ->
-          "Token de enrolamiento inválido (403). Ingresa el token válido en Configuración API."
+          "Código de vinculación inválido (403). Ingresa el código de un solo uso generado en el administrador web."
         "RATE_LIMIT_EXCEEDED" -> {
           rateLimitBackoffMs =
             if (rateLimitBackoffMs == 0L) 15_000L else (rateLimitBackoffMs * 2).coerceAtMost(300_000L)

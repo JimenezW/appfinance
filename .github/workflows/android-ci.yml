@@ -45,6 +45,15 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Configure .env for build-time API_BASE_URL
+        env:
+          API_BASE_URL: ${{ secrets.API_BASE_URL }}
+        run: |
+          if [ -n "$API_BASE_URL" ]; then
+            echo "API_BASE_URL=$API_BASE_URL" > .env
+            echo "Injected API_BASE_URL from GitHub Secrets into .env"
+          fi
+
       - name: Run unit tests and build debug APK
         run: gradle testDebugUnitTest assembleDebug --no-daemon
 

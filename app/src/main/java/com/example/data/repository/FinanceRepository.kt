@@ -48,24 +48,14 @@ class FinanceRepository(private val dao: FinanceDao) {
       )
     } else {
       val needsDeviceId = existingSettings.deviceId.isBlank()
-      val needsDefaultTunnelUrl =
-        existingSettings.apiEndpointUrl.isBlank() ||
-          existingSettings.apiEndpointUrl.contains(
-            "conscious-princess-constitutional-promotions.trycloudflare.com",
-            ignoreCase = true,
-          ) ||
-          existingSettings.apiEndpointUrl.contains(
-            "precisely-preferences-crew-exhibition.trycloudflare.com",
-            ignoreCase = true,
-          )
-      if (needsDeviceId || needsDefaultTunnelUrl) {
+      val buildTimeUrl = SyncSettingsEntity.DEFAULT_API_BASE_URL
+      val needsUrlSync = existingSettings.apiEndpointUrl.trim() != buildTimeUrl
+      if (needsDeviceId || needsUrlSync) {
         dao.upsertSyncSettings(
           existingSettings.copy(
             deviceId =
               if (needsDeviceId) UUID.randomUUID().toString() else existingSettings.deviceId,
-            apiEndpointUrl =
-              if (needsDefaultTunnelUrl) SyncSettingsEntity.DEFAULT_API_BASE_URL
-              else existingSettings.apiEndpointUrl,
+            apiEndpointUrl = buildTimeUrl,
           )
         )
       }

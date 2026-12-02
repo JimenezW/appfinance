@@ -281,7 +281,9 @@ data class SyncSettingsEntity(
   val lastSyncMessage: String? = null,
 ) {
   companion object {
-    const val DEFAULT_API_BASE_URL =
-      "https://soon-diamonds-writing-hundred.trycloudflare.com"
+    val DEFAULT_API_BASE_URL: String
+      get() = com.example.BuildConfig.API_BASE_URL.trim().ifBlank {
+        "https://backfinanceapp-dev.onrender.com"
+      }
   }
 }

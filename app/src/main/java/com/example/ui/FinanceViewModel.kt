@@ -1684,16 +1684,26 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
   ) {
     viewModelScope.launch {
       val current = uiState.value.syncSettings
+      val cleanedToken = authToken.trim()
+      val isReenrolling = cleanedToken.isNotEmpty() && (!current.isDeviceEnrolled || current.isDeviceRevoked)
       val updated =
         current.copy(
-          apiEndpointUrl = endpointUrl.trim(),
-          apiAuthToken = authToken.trim(),
-          enrollmentToken = authToken.trim(),
+          apiEndpointUrl = SyncSettingsEntity.DEFAULT_API_BASE_URL,
+          apiAuthToken = cleanedToken,
+          enrollmentToken = cleanedToken,
+          isDeviceEnrolled = if (isReenrolling) false else current.isDeviceEnrolled,
+          isDeviceRevoked = if (isReenrolling) false else current.isDeviceRevoked,
           autoSyncOnWifi = autoSyncOnWifi,
           deviceLabel = deviceLabel.trim().ifEmpty { "Android" },
         )
       repository.saveSyncSettings(updated)
-      _snackbarMessages.tryEmit("Configuración de sincronización guardada")
+      _snackbarMessages.tryEmit(
+        if (isReenrolling) "Código de vinculación guardado. Sincronizando dispositivo..."
+        else "Configuración del dispositivo guardada"
+      )
+      if (isReenrolling) {
+        triggerManualWifiSync()
+      }
     }
   }
 

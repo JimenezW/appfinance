@@ -93,9 +93,6 @@ fun SyncAndExportView(
   val clipboardManager = LocalClipboardManager.current
   val financeColors = LocalFinanceColors.current
 
-  var apiUrlInput by remember(state.syncSettings.apiEndpointUrl) {
-    mutableStateOf(state.syncSettings.apiEndpointUrl)
-  }
   var authTokenInput by remember(state.syncSettings.apiAuthToken) {
     mutableStateOf(state.syncSettings.apiAuthToken)
   }
@@ -371,8 +368,10 @@ fun SyncAndExportView(
         }
       }
 
-      // 2. API Endpoint Configuration Card
+      // 2. Device Security & Controlled Enrollment Card (API URL injected at build time)
       item {
+        val needsEnrollment =
+          !state.syncSettings.isDeviceEnrolled || state.syncSettings.isDeviceRevoked
         Surface(
           shape = RoundedCornerShape(16.dp),
           color = MaterialTheme.colorScheme.surface,
@@ -393,13 +392,17 @@ fun SyncAndExportView(
                 tint = financeColors.periodAccent,
               )
               Text(
-                text = "Configuración del API REST (JSON)",
+                text = "Seguridad y Vinculación del Dispositivo",
                 style = MaterialTheme.typography.titleSmall,
               )
             }
             Text(
               text =
-                "Configura la URL base de backFinanceApp (HTTPS en producción). Las peticiones se firman automáticamente con ECDSA P-256 desde AndroidKeyStore.",
+                if (needsEnrollment) {
+                  "El servidor se configura automáticamente al compilar. Ingresa el código de vinculación de un solo uso generado en el administrador web para autorizar este dispositivo con firma ECDSA P-256."
+                } else {
+                  "Dispositivo vinculado y autenticado con firma criptográfica ECDSA P-256 (AndroidKeyStore). La conexión con el servidor es automática y segura."
+                },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -407,8 +410,8 @@ fun SyncAndExportView(
               val enrollLabel =
                 when {
                   state.syncSettings.isDeviceRevoked -> "REVOCADO"
-                  state.syncSettings.isDeviceEnrolled -> "Enrolado (ECDSA P-256)"
-                  else -> "Pendiente 1er contacto (TOFU)"
+                  state.syncSettings.isDeviceEnrolled -> "Vinculado (ECDSA P-256)"
+                  else -> "Pendiente de vinculación"
                 }
               Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -428,6 +431,7 @@ fun SyncAndExportView(
                       fontWeight = FontWeight.Bold,
                       color =
                         if (state.syncSettings.isDeviceRevoked) financeColors.expenseAccent
+                        else if (state.syncSettings.isDeviceEnrolled) financeColors.incomeAccent
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
@@ -454,22 +458,16 @@ fun SyncAndExportView(
                 }
               }
             }
-            OutlinedTextField(
-              value = apiUrlInput,
-              onValueChange = { apiUrlInput = it },
-              label = { Text("URL Base del API (ej. https://tu-servidor.com)") },
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth().testTag("api_endpoint_input"),
-              shape = RoundedCornerShape(12.dp),
-            )
-            OutlinedTextField(
-              value = authTokenInput,
-              onValueChange = { authTokenInput = it },
-              label = { Text("Token de enrolamiento X-Enrollment-Token (1er contacto)") },
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth().testTag("api_token_input"),
-              shape = RoundedCornerShape(12.dp),
-            )
+            if (needsEnrollment) {
+              OutlinedTextField(
+                value = authTokenInput,
+                onValueChange = { authTokenInput = it },
+                label = { Text("Código de vinculación (un solo uso)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("api_token_input"),
+                shape = RoundedCornerShape(12.dp),
+              )
+            }
             OutlinedTextField(
               value = deviceLabelInput,
               onValueChange = { deviceLabelInput = it },
@@ -481,8 +479,8 @@ fun SyncAndExportView(
             Button(
               onClick = {
                 onSaveSyncConfig(
-                  apiUrlInput,
-                  authTokenInput,
+                  state.syncSettings.apiEndpointUrl,
+                  if (needsEnrollment) authTokenInput else "",
                   state.syncSettings.autoSyncOnWifi,
                   deviceLabelInput,
                 )
@@ -490,7 +488,7 @@ fun SyncAndExportView(
               modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_api_config_btn"),
               shape = RoundedCornerShape(12.dp),
             ) {
-              Text("Guardar configuración del API")
+              Text(if (needsEnrollment) "Vincular dispositivo" else "Guardar etiqueta del dispositivo")
             }
           }
         }

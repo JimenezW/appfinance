@@ -127,9 +127,9 @@ class OkHttpSyncTransport(
   private val signer: DeviceSigner = AndroidKeyStoreDeviceSigner(),
   private val baseClient: OkHttpClient =
     OkHttpClient.Builder()
-      .connectTimeout(15, TimeUnit.SECONDS)
-      .readTimeout(25, TimeUnit.SECONDS)
-      .writeTimeout(25, TimeUnit.SECONDS)
+      .connectTimeout(45, TimeUnit.SECONDS)
+      .readTimeout(60, TimeUnit.SECONDS)
+      .writeTimeout(45, TimeUnit.SECONDS)
       .build(),
 ) : SyncTransport {
 
