@@ -502,13 +502,14 @@ class SyncAndExportTest {
 
   @Test
   fun financialStatementPdfDownload_buildsContractUrlAndRetriesOnReplay() = runTest {
+    val baseUrl = SyncSettingsEntity.DEFAULT_API_BASE_URL.trimEnd('/')
     val expectedUrl =
       com.example.data.sync.SyncUrlHelper.financialReportPdfUrl(
-        rawUrl = "https://soon-diamonds-writing-hundred.trycloudflare.com/api/v1",
+        rawUrl = "$baseUrl/api/v1",
         periodKey = "2026-11",
       )
     assertEquals(
-      "https://soon-diamonds-writing-hundred.trycloudflare.com/api/v1/reports/financial.pdf?periodKey=2026-11&includeBudgetSuggestions=true&includeTransactions=true",
+      "$baseUrl/api/v1/reports/financial.pdf?periodKey=2026-11&includeBudgetSuggestions=true&includeTransactions=true",
       expectedUrl,
     )
 
