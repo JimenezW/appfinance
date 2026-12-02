@@ -606,51 +606,14 @@ data class FinanceUiState(
 
   val pendingScheduledRules: List<PendingRuleDisplay> by
     lazy(LazyThreadSafetyMode.NONE) {
-      val todayEpoch = FiscalPeriodCalculator.todayEpochDay()
-      val todayYmd = FiscalPeriodCalculator.epochDayToYmd(todayEpoch)
-      val (prevYear, prevMonth) =
-        if (todayYmd.month == 1) (todayYmd.year - 1) to 12 else todayYmd.year to (todayYmd.month - 1)
       val classMap = classificationsById
       val detMap = detailsById
       val accMap = accountsById
 
-      allScheduledRules
-        .filter { it.isActive }
-        .mapNotNull { rule ->
-          val isSnoozed =
-            rule.snoozedUntilEpochDay != null && rule.snoozedUntilEpochDay > todayEpoch
-          if (isSnoozed) return@mapNotNull null
-
-          val curDaysInMonth = FiscalPeriodCalculator.daysInMonth(todayYmd.year, todayYmd.month)
-          val curTargetDay =
-            if (rule.isEndOfMonth) curDaysInMonth else rule.dayOfMonth.coerceIn(1, curDaysInMonth)
-          val curTargetEpoch =
-            FiscalPeriodCalculator.ymdToEpochDay(todayYmd.year, todayYmd.month, curTargetDay)
-          val curTargetPeriod = FiscalPeriodCalculator.computeFiscalPeriod(curTargetEpoch)
-          val curConfirmed = rule.lastConfirmedPeriodKey == curTargetPeriod.key
-          val curInWindow =
-            curTargetDay <= todayYmd.day + 2 || (rule.isEndOfMonth && todayYmd.day >= curDaysInMonth - 2)
-
-          val (selectedEpoch, selectedPeriod) =
-            if (!curConfirmed && curInWindow) {
-              curTargetEpoch to curTargetPeriod
-            } else {
-              val prevDaysInMonth = FiscalPeriodCalculator.daysInMonth(prevYear, prevMonth)
-              val prevTargetDay =
-                if (rule.isEndOfMonth) prevDaysInMonth
-                else rule.dayOfMonth.coerceIn(1, prevDaysInMonth)
-              val prevTargetEpoch =
-                FiscalPeriodCalculator.ymdToEpochDay(prevYear, prevMonth, prevTargetDay)
-              val prevTargetPeriod = FiscalPeriodCalculator.computeFiscalPeriod(prevTargetEpoch)
-              val prevConfirmed = rule.lastConfirmedPeriodKey == prevTargetPeriod.key
-              val recentlyMissed = (todayEpoch - prevTargetEpoch) in 0L..15L
-              if (!prevConfirmed && recentlyMissed && prevTargetPeriod.key != curTargetPeriod.key) {
-                prevTargetEpoch to prevTargetPeriod
-              } else {
-                return@mapNotNull null
-              }
-            }
-
+      com.example.data.notifications.FinanceAlertEvaluator
+        .findPendingScheduledRules(allScheduledRules)
+        .map { match ->
+          val rule = match.rule
           val dayDesc =
             if (rule.isEndOfMonth) "Fin de mes"
             else if (rule.dayOfMonth == 15) "Día 15 quincenal"
@@ -660,8 +623,8 @@ data class FinanceUiState(
             classificationName = classMap[rule.classificationId]?.name ?: "",
             detailName = detMap[rule.detailId]?.name ?: "",
             accountShortLabel = accMap[rule.accountId]?.shortLabel ?: "Cuenta",
-            targetEpochDay = selectedEpoch,
-            targetFiscalPeriod = selectedPeriod,
+            targetEpochDay = match.targetEpochDay,
+            targetFiscalPeriod = match.targetFiscalPeriod,
             scheduleDescription = dayDesc,
           )
         }
@@ -857,10 +820,9 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         initialValue = FinanceUiState(),
       )
 
-  private var lastNotifiedPendingRuleIds: Set<String> = emptySet()
-
   init {
     com.example.data.notifications.AppNotificationHelper.ensureChannelsCreated(application)
+    com.example.data.notifications.FinanceAlertsScheduler.schedulePeriodic(application)
     viewModelScope.launch { repository.ensureSeeded() }
     observeWifiForAutoSync()
     observePendingScheduledRulesForNotifications()
@@ -870,26 +832,15 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch {
       uiState
         .distinctUntilChanged { old, new ->
-          old.pendingScheduledRules.map { it.rule.id } ==
-            new.pendingScheduledRules.map { it.rule.id }
+          old.pendingScheduledRules.map { "${it.rule.id}:${it.targetFiscalPeriod.key}" } ==
+            new.pendingScheduledRules.map { "${it.rule.id}:${it.targetFiscalPeriod.key}" }
         }
         .collect { state ->
           if (!state.isLoaded) return@collect
-          val pending = state.pendingScheduledRules
-          val currentIds = pending.map { it.rule.id }.toSet()
-          val appCtx = getApplication<Application>()
-          if (currentIds.isEmpty()) {
-            lastNotifiedPendingRuleIds = emptySet()
-            com.example.data.notifications.AppNotificationHelper
-              .cancelPendingScheduledRulesNotification(appCtx)
-          } else if (currentIds != lastNotifiedPendingRuleIds) {
-            lastNotifiedPendingRuleIds = currentIds
-            com.example.data.notifications.AppNotificationHelper.notifyPendingScheduledRules(
-              context = appCtx,
-              pendingCount = pending.size,
-              titlesPreview = pending.map { it.rule.title },
-            )
-          }
+          com.example.data.notifications.FinanceAlertEvaluator.evaluateAndNotifyScheduledRules(
+            context = getApplication<Application>(),
+            allScheduledRules = state.allScheduledRules,
+          )
         }
     }
   }
@@ -1141,8 +1092,6 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
-  private val notifiedBudgetAlerts = mutableMapOf<String, com.example.domain.BudgetAlertStatus>()
-
   private fun buildValidatedTransaction(
     state: FinanceUiState,
     operationEpochDay: Long,
@@ -1223,78 +1172,17 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
       return
     }
     val period = FiscalPeriodCalculator.computeFiscalPeriod(savedTx.operationEpochDay)
-    val summary =
-      com.example.domain.BudgetEngine.evaluatePeriod(
-        period = period,
-        budgets = state.allBudgets,
-        budgetItems = state.allBudgetItems,
-        transactions = state.allTransactions + savedTx,
-        classifications = state.allClassifications,
-        details = state.allDetails,
-        scheduledRules = state.allScheduledRules,
-      )
-    val appCtx = getApplication<Application>()
-
-    val categoryEval =
-      summary.categoryEvaluations.firstOrNull { it.classificationId == savedTx.classificationId }
-    if (categoryEval != null && categoryEval.alertStatus != com.example.domain.BudgetAlertStatus.OK) {
-      val alertKey = "${period.key}:${categoryEval.classificationId}"
-      val prevStatus = notifiedBudgetAlerts[alertKey]
-      val shouldNotify =
-        prevStatus == null ||
-          (prevStatus == com.example.domain.BudgetAlertStatus.WARNING &&
-            categoryEval.alertStatus == com.example.domain.BudgetAlertStatus.EXCEEDED)
-      if (shouldNotify) {
-        notifiedBudgetAlerts[alertKey] = categoryEval.alertStatus
-        val pct = categoryEval.consumedPercent.toInt()
-        val spentText = FiscalPeriodCalculator.formatMxn(categoryEval.spentCents)
-        val limitText = FiscalPeriodCalculator.formatMxn(categoryEval.effectiveBudgetCents)
-        val title =
-          if (categoryEval.alertStatus == com.example.domain.BudgetAlertStatus.EXCEEDED) {
-            "Presupuesto excedido: ${categoryEval.classificationName}"
-          } else {
-            "Presupuesto al límite: ${categoryEval.classificationName}"
-          }
-        val body =
-          "Llevas $spentText de $limitText ($pct%) en ${period.label}."
-        com.example.data.notifications.AppNotificationHelper.notifyBudgetAlert(
-          context = appCtx,
-          alertKey = alertKey,
-          title = title,
-          body = body,
-        )
-      }
-    }
-
-    if (summary.totalBudgetedCents > 0L &&
-      summary.globalAlertStatus != com.example.domain.BudgetAlertStatus.OK
-    ) {
-      val globalKey = "${period.key}:GLOBAL"
-      val prevGlobal = notifiedBudgetAlerts[globalKey]
-      val shouldNotifyGlobal =
-        prevGlobal == null ||
-          (prevGlobal == com.example.domain.BudgetAlertStatus.WARNING &&
-            summary.globalAlertStatus == com.example.domain.BudgetAlertStatus.EXCEEDED)
-      if (shouldNotifyGlobal) {
-        notifiedBudgetAlerts[globalKey] = summary.globalAlertStatus
-        val pct = summary.globalConsumedPercent.toInt()
-        val spentText = FiscalPeriodCalculator.formatMxn(summary.totalSpentCents)
-        val limitText = FiscalPeriodCalculator.formatMxn(summary.totalBudgetedCents)
-        val title =
-          if (summary.globalAlertStatus == com.example.domain.BudgetAlertStatus.EXCEEDED) {
-            "Presupuesto global excedido"
-          } else {
-            "Presupuesto global cerca del límite"
-          }
-        val body = "Gasto acumulado: $spentText de $limitText ($pct%) en ${period.label}."
-        com.example.data.notifications.AppNotificationHelper.notifyBudgetAlert(
-          context = appCtx,
-          alertKey = globalKey,
-          title = title,
-          body = body,
-        )
-      }
-    }
+    com.example.data.notifications.FinanceAlertEvaluator.evaluateAndNotifyBudgetForPeriod(
+      context = getApplication<Application>(),
+      period = period,
+      budgets = state.allBudgets,
+      budgetItems = state.allBudgetItems,
+      transactions = state.allTransactions + savedTx,
+      classifications = state.allClassifications,
+      details = state.allDetails,
+      scheduledRules = state.allScheduledRules,
+      focusClassificationId = savedTx.classificationId,
+    )
   }
 
   fun saveCapturedTransaction() {

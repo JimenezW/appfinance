@@ -48,6 +48,12 @@ class WifiSyncWorker(
             pulledCount = status.lastPulledCount,
           )
         }
+        if (status.lastPulledCount > 0) {
+          com.example.data.notifications.FinanceAlertEvaluator.evaluateAndNotifyAll(
+            context = applicationContext,
+            dao = dao,
+          )
+        }
         Result.success()
       }
       SyncPhase.IDLE,
