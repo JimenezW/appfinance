@@ -159,4 +159,83 @@ class DeviceSecurityTest {
     assertNull(signedEnrolled.header(DeviceSignatureInterceptor.HEADER_ENROLLMENT_TOKEN))
     assertNotNull(signedEnrolled.header(DeviceSignatureInterceptor.HEADER_SIGNATURE))
   }
+
+  @Test
+  fun deviceSignatureInterceptor_multipartUsesEmptyBodySha256() {
+    val signer = InMemoryEcdsaP256Signer()
+    val deviceId = "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+    val fixedNow = 1795106532000L
+    val fixedNonce = "b2c3d4e5-f6a7-4890-abcd-ef1234567890"
+
+    var capturedRequest: Request? = null
+    val client =
+      OkHttpClient.Builder()
+        .addInterceptor(
+          DeviceSignatureInterceptor(
+            signer = signer,
+            authContextProvider = {
+              DeviceAuthContext(
+                deviceId = deviceId,
+                deviceLabel = "Pixel 9",
+                enrollmentToken = "",
+                isEnrolled = true,
+              )
+            },
+            clockMillis = { fixedNow },
+            nonceProvider = { fixedNonce },
+          )
+        )
+        .addInterceptor { chain ->
+          capturedRequest = chain.request()
+          Response.Builder()
+            .request(chain.request())
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .body("""{"success":true}""".toResponseBody("application/json".toMediaType()))
+            .build()
+        }
+        .build()
+
+    val multipartBody =
+      okhttp3.MultipartBody.Builder()
+        .setType(okhttp3.MultipartBody.FORM)
+        .addFormDataPart(
+          "file",
+          "estado_cuenta.pdf",
+          "%PDF-1.4 sample".toByteArray().toRequestBody("application/pdf".toMediaType()),
+        )
+        .addFormDataPart("fiscalPeriodKey", "2026-11")
+        .addFormDataPart("strictReconciliation", "true")
+        .build()
+
+    val uploadReq =
+      Request.Builder()
+        .url("https://api.example.com/api/v1/bank-statements/upload")
+        .post(multipartBody)
+        .build()
+
+    client.newCall(uploadReq).execute().close()
+
+    val signed = capturedRequest!!
+    val sigBase64 = signed.header(DeviceSignatureInterceptor.HEADER_SIGNATURE)!!
+    val spkiBase64 = signer.getOrCreatePublicKeySpkiBase64()
+    val pubKey =
+      KeyFactory.getInstance("EC")
+        .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(spkiBase64)))
+
+    val expectedCanonical =
+      CanonicalRequestSigner.buildCanonicalMessage(
+        method = "POST",
+        pathAndQuery = "/api/v1/bank-statements/upload",
+        deviceId = deviceId,
+        timestampMillis = fixedNow,
+        nonce = fixedNonce,
+        bodySha256 = CanonicalRequestSigner.EMPTY_BODY_SHA256,
+      )
+    val verifier = Signature.getInstance("SHA256withECDSA")
+    verifier.initVerify(pubKey)
+    verifier.update(expectedCanonical.toByteArray(Charsets.UTF_8))
+    assertTrue(verifier.verify(Base64.getDecoder().decode(sigBase64)))
+  }
 }

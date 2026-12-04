@@ -19,6 +19,8 @@ import com.example.data.local.SyncStatus
 import com.example.data.local.TransactionTypeEntity
 import com.example.data.local.TransactionTypes
 import com.example.data.repository.FinanceRepository
+import com.example.data.sync.BankStatementParserInfo
+import com.example.data.sync.BankStatementRecord
 import com.example.data.sync.ConnectivityMonitor
 import com.example.data.sync.OkHttpSyncTransport
 import com.example.data.sync.SyncManager
@@ -55,8 +57,20 @@ enum class AdminSubSection {
   ACCOUNTS,
   MERCHANTS,
   SCHEDULED,
+  DOCUMENTS,
   BACKUP,
 }
+
+data class BankStatementsUiState(
+  val isLoadingParsers: Boolean = false,
+  val isLoadingHistory: Boolean = false,
+  val isUploading: Boolean = false,
+  val parsers: List<BankStatementParserInfo> = emptyList(),
+  val records: List<BankStatementRecord> = emptyList(),
+  val lastSuccessMessage: String? = null,
+  val lastSuccessDetails: String? = null,
+  val lastErrorMessage: String? = null,
+)
 
 data class CaptureFormState(
   val typeId: String = TransactionTypes.GASTO_UUID,
@@ -1922,6 +1936,96 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
           suggestions = suggestions.categories,
         )
       _snackbarMessages.tryEmit("Aplicadas $count sugerencias basadas en los últimos 3 periodos")
+    }
+  }
+
+  private val _bankStatementsState = MutableStateFlow(BankStatementsUiState())
+  val bankStatementsState: StateFlow<BankStatementsUiState> = _bankStatementsState.asStateFlow()
+
+  fun loadBankStatementsData(fiscalPeriodKey: String? = null) {
+    viewModelScope.launch {
+      _bankStatementsState.update {
+        it.copy(isLoadingParsers = true, isLoadingHistory = true, lastErrorMessage = null)
+      }
+      val parsersResult = syncManager.fetchBankStatementParsers()
+      val recordsResult = syncManager.fetchBankStatements(fiscalPeriodKey)
+      _bankStatementsState.update { prev ->
+        val err =
+          parsersResult.exceptionOrNull()?.message
+            ?: recordsResult.exceptionOrNull()?.message
+        prev.copy(
+          isLoadingParsers = false,
+          isLoadingHistory = false,
+          parsers = parsersResult.getOrElse { prev.parsers },
+          records = recordsResult.getOrElse { prev.records },
+          lastErrorMessage = err,
+        )
+      }
+    }
+  }
+
+  fun uploadBankStatementPdf(
+    fileName: String,
+    fileBytes: ByteArray,
+    fiscalPeriodKey: String,
+    parserId: String?,
+    password: String?,
+    strictReconciliation: Boolean,
+    onCompleted: () -> Unit = {},
+  ) {
+    viewModelScope.launch {
+      _bankStatementsState.update {
+        it.copy(
+          isUploading = true,
+          lastSuccessMessage = null,
+          lastSuccessDetails = null,
+          lastErrorMessage = null,
+        )
+      }
+      val uploadResult =
+        syncManager.uploadBankStatementPdf(
+          fileName = fileName,
+          fileBytes = fileBytes,
+          fiscalPeriodKey = fiscalPeriodKey,
+          parserId = parserId,
+          password = password,
+          strictReconciliation = strictReconciliation,
+        )
+      uploadResult.fold(
+        onSuccess = { outcome ->
+          _bankStatementsState.update {
+            it.copy(
+              isUploading = false,
+              lastSuccessMessage = outcome.message,
+              lastSuccessDetails = outcome.rawSummary.takeIf { s -> s.isNotBlank() },
+              lastErrorMessage = null,
+            )
+          }
+          _snackbarMessages.tryEmit(outcome.message)
+          onCompleted()
+          // Refresh history after successful upload
+          val refreshed = syncManager.fetchBankStatements(fiscalPeriodKey)
+          refreshed.onSuccess { list ->
+            _bankStatementsState.update { it.copy(records = list) }
+          }
+        },
+        onFailure = { error ->
+          val msg = error.message ?: "Error al procesar el PDF"
+          _bankStatementsState.update {
+            it.copy(
+              isUploading = false,
+              lastErrorMessage = msg,
+            )
+          }
+          _snackbarMessages.tryEmit(msg)
+        },
+      )
+    }
+  }
+
+  fun clearBankStatementBanner() {
+    _bankStatementsState.update {
+      it.copy(lastSuccessMessage = null, lastSuccessDetails = null, lastErrorMessage = null)
     }
   }
 

@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -72,6 +73,17 @@ interface SyncTransport {
     authContext: DeviceAuthContext,
   ): SyncTransportResult =
     SyncTransportResult.Failure(message = "DELETE no implementado en este transporte")
+
+  suspend fun postMultipart(
+    endpointUrl: String,
+    fileFieldName: String,
+    fileName: String,
+    fileMimeType: String,
+    fileBytes: ByteArray,
+    formFields: Map<String, String>,
+    authContext: DeviceAuthContext,
+  ): SyncTransportResult =
+    SyncTransportResult.Failure(message = "Subida multipart no implementada en este transporte")
 }
 
 object SyncUrlHelper {
@@ -121,6 +133,18 @@ object SyncUrlHelper {
     months: Int = 6,
   ): String =
     "${normalizeBaseUrl(rawUrl)}/api/v1/budgets/history?months=$months&endPeriodKey=$endPeriodKey"
+
+  fun bankStatementsParsersUrl(rawUrl: String): String =
+    "${normalizeBaseUrl(rawUrl)}/api/v1/bank-statements/parsers"
+
+  fun bankStatementsListUrl(rawUrl: String, fiscalPeriodKey: String? = null): String {
+    val base = "${normalizeBaseUrl(rawUrl)}/api/v1/bank-statements"
+    val cleanPeriod = fiscalPeriodKey?.trim().orEmpty()
+    return if (cleanPeriod.isNotEmpty()) "$base?fiscalPeriodKey=$cleanPeriod" else base
+  }
+
+  fun bankStatementsUploadUrl(rawUrl: String): String =
+    "${normalizeBaseUrl(rawUrl)}/api/v1/bank-statements/upload"
 }
 
 class OkHttpSyncTransport(
@@ -327,6 +351,54 @@ class OkHttpSyncTransport(
           .build()
 
       executeSigned(clientFor(authContext), request)
+    }
+
+  override suspend fun postMultipart(
+    endpointUrl: String,
+    fileFieldName: String,
+    fileName: String,
+    fileMimeType: String,
+    fileBytes: ByteArray,
+    formFields: Map<String, String>,
+    authContext: DeviceAuthContext,
+  ): SyncTransportResult =
+    withContext(Dispatchers.IO) {
+      val trimmedUrl = endpointUrl.trim()
+      if (!trimmedUrl.startsWith("http://") && !trimmedUrl.startsWith("https://")) {
+        return@withContext SyncTransportResult.Failure(
+          message = "La URL del API debe iniciar con http:// o https://"
+        )
+      }
+
+      val multipartBuilder =
+        MultipartBody.Builder()
+          .setType(MultipartBody.FORM)
+          .addFormDataPart(
+            fileFieldName,
+            fileName,
+            fileBytes.toRequestBody(fileMimeType.toMediaType()),
+          )
+      formFields.forEach { (key, value) ->
+        multipartBuilder.addFormDataPart(key, value)
+      }
+
+      val request =
+        Request.Builder()
+          .url(trimmedUrl)
+          .post(multipartBuilder.build())
+          .header("Accept", "application/json")
+          .header("X-Client-App", "MisFinanzas-Android")
+          .header("X-Schema-Version", ApiJsonBuilder.SCHEMA_VERSION)
+          .build()
+
+      val uploadClient =
+        clientFor(authContext)
+          .newBuilder()
+          .readTimeout(90, TimeUnit.SECONDS)
+          .writeTimeout(90, TimeUnit.SECONDS)
+          .build()
+
+      executeSigned(uploadClient, request)
     }
 
   private fun executeSigned(client: OkHttpClient, request: Request): SyncTransportResult {

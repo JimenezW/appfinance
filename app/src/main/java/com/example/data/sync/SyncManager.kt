@@ -883,4 +883,298 @@ class SyncManager(
     }
     return result
   }
+
+  /**
+   * Lists supported bank PDF parsers from GET /api/v1/bank-statements/parsers.
+   */
+  suspend fun fetchBankStatementParsers(): Result<List<BankStatementParserInfo>> {
+    val settings = ensureDeviceSettings()
+    if (settings.isDeviceRevoked) {
+      return Result.failure(IllegalStateException("Dispositivo revocado por el servidor."))
+    }
+    if (settings.apiEndpointUrl.isBlank()) {
+      return Result.failure(
+        IllegalStateException("Configura la URL del API en Administración para consultar parsers.")
+      )
+    }
+    val url = SyncUrlHelper.bankStatementsParsersUrl(settings.apiEndpointUrl)
+    val auth = authContextFrom(settings)
+    var result = transport.getJson(url, auth)
+    if (result is SyncTransportResult.Failure && result.errorCode == "REPLAY_DETECTED") {
+      result = transport.getJson(url, auth)
+    }
+    return when (result) {
+      is SyncTransportResult.Success ->
+        Result.success(parseBankStatementParsers(result.responseBody))
+      is SyncTransportResult.Failure ->
+        Result.failure(IllegalStateException(result.message))
+    }
+  }
+
+  /**
+   * Lists uploaded bank statement control records from GET /api/v1/bank-statements.
+   */
+  suspend fun fetchBankStatements(
+    fiscalPeriodKey: String? = null,
+  ): Result<List<BankStatementRecord>> {
+    val settings = ensureDeviceSettings()
+    if (settings.isDeviceRevoked) {
+      return Result.failure(IllegalStateException("Dispositivo revocado por el servidor."))
+    }
+    if (settings.apiEndpointUrl.isBlank()) {
+      return Result.failure(
+        IllegalStateException("Configura la URL del API en Administración para consultar cargas.")
+      )
+    }
+    val url = SyncUrlHelper.bankStatementsListUrl(settings.apiEndpointUrl, fiscalPeriodKey)
+    val auth = authContextFrom(settings)
+    var result = transport.getJson(url, auth)
+    if (result is SyncTransportResult.Failure && result.errorCode == "REPLAY_DETECTED") {
+      result = transport.getJson(url, auth)
+    }
+    return when (result) {
+      is SyncTransportResult.Success ->
+        Result.success(parseBankStatementRecords(result.responseBody))
+      is SyncTransportResult.Failure ->
+        Result.failure(IllegalStateException(result.message))
+    }
+  }
+
+  /**
+   * Uploads and processes a PDF bank statement in memory via POST /api/v1/bank-statements/upload.
+   * Password (if provided) is only sent in memory and never persisted locally.
+   */
+  suspend fun uploadBankStatementPdf(
+    fileName: String,
+    fileBytes: ByteArray,
+    fiscalPeriodKey: String,
+    parserId: String? = null,
+    password: String? = null,
+    strictReconciliation: Boolean = true,
+  ): Result<BankStatementUploadOutcome> {
+    val settings = ensureDeviceSettings()
+    if (settings.isDeviceRevoked) {
+      return Result.failure(IllegalStateException("Dispositivo revocado por el servidor."))
+    }
+    if (settings.apiEndpointUrl.isBlank()) {
+      return Result.failure(
+        IllegalStateException("Configura la URL del API en Administración antes de subir un PDF.")
+      )
+    }
+    if (fileBytes.isEmpty()) {
+      return Result.failure(IllegalArgumentException("El archivo PDF está vacío."))
+    }
+    if (fileBytes.size > MAX_BANK_STATEMENT_BYTES) {
+      return Result.failure(
+        IllegalArgumentException("El archivo PDF supera el límite máximo de 5 MB.")
+      )
+    }
+    val cleanPeriod = fiscalPeriodKey.trim()
+    if (cleanPeriod.isEmpty()) {
+      return Result.failure(IllegalArgumentException("Indica un periodo fiscal válido (YYYY-MM)."))
+    }
+
+    val fields = linkedMapOf<String, String>()
+    fields["fiscalPeriodKey"] = cleanPeriod
+    fields["strictReconciliation"] = strictReconciliation.toString()
+    parserId?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["parserId"] = it }
+    password?.takeIf { it.isNotEmpty() }?.let { fields["password"] = it }
+
+    val url = SyncUrlHelper.bankStatementsUploadUrl(settings.apiEndpointUrl)
+    val auth = authContextFrom(settings)
+    var result =
+      transport.postMultipart(
+        endpointUrl = url,
+        fileFieldName = "file",
+        fileName = fileName.ifBlank { "estado_cuenta.pdf" },
+        fileMimeType = "application/pdf",
+        fileBytes = fileBytes,
+        formFields = fields,
+        authContext = auth,
+      )
+    if (result is SyncTransportResult.Failure && result.errorCode == "REPLAY_DETECTED") {
+      result =
+        transport.postMultipart(
+          endpointUrl = url,
+          fileFieldName = "file",
+          fileName = fileName.ifBlank { "estado_cuenta.pdf" },
+          fileMimeType = "application/pdf",
+          fileBytes = fileBytes,
+          formFields = fields,
+          authContext = auth,
+        )
+    }
+
+    return when (result) {
+      is SyncTransportResult.Success ->
+        Result.success(parseBankStatementUploadOutcome(result.responseBody, fileName))
+      is SyncTransportResult.Failure ->
+        Result.failure(IllegalStateException(result.message))
+    }
+  }
+
+  private fun parseBankStatementParsers(body: String): List<BankStatementParserInfo> {
+    if (body.isBlank()) return emptyList()
+    return runCatching {
+        val trimmed = body.trim()
+        val array =
+          if (trimmed.startsWith("[")) {
+            JSONArray(trimmed)
+          } else {
+            val root = JSONObject(trimmed)
+            val dataObj = root.optJSONObject("data")
+            root.optJSONArray("data")
+              ?: root.optJSONArray("parsers")
+              ?: dataObj?.optJSONArray("parsers")
+              ?: dataObj?.optJSONArray("items")
+              ?: JSONArray()
+          }
+        buildList {
+          for (i in 0 until array.length()) {
+            val item = array.opt(i)
+            when (item) {
+              is JSONObject -> {
+                val id = item.optString("id").ifBlank { item.optString("parserId") }
+                if (id.isNotBlank()) {
+                  val label =
+                    item.optString("label")
+                      .ifBlank { item.optString("name") }
+                      .ifBlank { item.optString("displayName") }
+                      .ifBlank { id }
+                  val bankName = item.optString("bank").ifBlank { item.optString("bankName") }
+                  add(BankStatementParserInfo(id = id, label = label, bankName = bankName))
+                }
+              }
+              is String -> if (item.isNotBlank()) add(BankStatementParserInfo(id = item, label = item))
+            }
+          }
+        }
+      }
+      .getOrDefault(emptyList())
+  }
+
+  private fun parseBankStatementRecords(body: String): List<BankStatementRecord> {
+    if (body.isBlank()) return emptyList()
+    return runCatching {
+        val trimmed = body.trim()
+        val array =
+          if (trimmed.startsWith("[")) {
+            JSONArray(trimmed)
+          } else {
+            val root = JSONObject(trimmed)
+            val dataObj = root.optJSONObject("data")
+            root.optJSONArray("data")
+              ?: root.optJSONArray("statements")
+              ?: root.optJSONArray("items")
+              ?: dataObj?.optJSONArray("statements")
+              ?: dataObj?.optJSONArray("items")
+              ?: JSONArray()
+          }
+        buildList {
+          for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val id = obj.optString("id").ifBlank { "row-$i" }
+            val fileName =
+              obj.optString("fileName")
+                .ifBlank { obj.optString("originalFileName") }
+                .ifBlank { obj.optString("filename") }
+                .ifBlank { "Estado de cuenta PDF" }
+            val period = obj.optString("fiscalPeriodKey").ifBlank { obj.optString("periodKey") }
+            val parser = obj.optString("parserId").ifBlank { obj.optString("bank") }
+            val status = obj.optString("status").ifBlank { "PROCESSED" }
+            val createdAt =
+              obj.optString("uploadedAt")
+                .ifBlank { obj.optString("createdAt") }
+                .take(19)
+                .replace("T", " ")
+            val txCount =
+              obj.optInt("transactionsCount", obj.optInt("parsedCount", obj.optInt("movementCount", -1)))
+            val summary =
+              buildList {
+                  if (period.isNotBlank()) add("Periodo $period")
+                  if (parser.isNotBlank()) add(parser)
+                  if (txCount >= 0) add("$txCount movs")
+                }
+                .joinToString(" · ")
+            add(
+              BankStatementRecord(
+                id = id,
+                fileName = fileName,
+                fiscalPeriodKey = period,
+                parserId = parser,
+                status = status,
+                createdAtLabel = createdAt,
+                summary = summary,
+              )
+            )
+          }
+        }
+      }
+      .getOrDefault(emptyList())
+  }
+
+  private fun parseBankStatementUploadOutcome(
+    body: String,
+    fileName: String,
+  ): BankStatementUploadOutcome {
+    if (body.isBlank()) {
+      return BankStatementUploadOutcome(
+        message = "PDF procesado correctamente ($fileName)",
+        rawSummary = "",
+      )
+    }
+    return runCatching {
+        val root = JSONObject(body)
+        val data = root.optJSONObject("data") ?: root
+        val status = data.optString("status").ifBlank { root.optString("status") }
+        val parser = data.optString("parserId").ifBlank { data.optString("bank") }
+        val parsedCount =
+          data.optInt("parsedCount", data.optInt("transactionsCount", data.optInt("movementCount", -1)))
+        val createdCount = data.optInt("createdCount", data.optInt("insertedCount", -1))
+        val msg =
+          root.optString("message")
+            .ifBlank { data.optString("message") }
+            .ifBlank { "Estado de cuenta procesado correctamente" }
+        val details =
+          buildList {
+              if (status.isNotBlank()) add("Estado: $status")
+              if (parser.isNotBlank()) add("Parser: $parser")
+              if (parsedCount >= 0) add("Movimientos detectados: $parsedCount")
+              if (createdCount >= 0) add("Registrados: $createdCount")
+            }
+            .joinToString(" · ")
+        BankStatementUploadOutcome(message = msg, rawSummary = details)
+      }
+      .getOrElse {
+        BankStatementUploadOutcome(
+          message = "PDF procesado correctamente ($fileName)",
+          rawSummary = "",
+        )
+      }
+  }
+
+  companion object {
+    const val MAX_BANK_STATEMENT_BYTES = 5 * 1024 * 1024
+  }
 }
+
+data class BankStatementParserInfo(
+  val id: String,
+  val label: String,
+  val bankName: String = "",
+)
+
+data class BankStatementRecord(
+  val id: String,
+  val fileName: String,
+  val fiscalPeriodKey: String,
+  val parserId: String,
+  val status: String,
+  val createdAtLabel: String,
+  val summary: String,
+)
+
+data class BankStatementUploadOutcome(
+  val message: String,
+  val rawSummary: String,
+)

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.Sync
@@ -61,6 +62,7 @@ import com.example.data.local.MerchantEntity
 import com.example.data.local.TransactionTypes
 import com.example.data.security.BiometricLockHelper
 import com.example.ui.AdminSubSection
+import com.example.ui.BankStatementsUiState
 import com.example.ui.FinanceUiState
 import com.example.ui.theme.LocalFinanceColors
 
@@ -93,6 +95,17 @@ fun AdminScreen(
   onGenerateJson: () -> String,
   onResetAllData: () -> Unit,
   onNotify: (String) -> Unit,
+  bankStatementsState: BankStatementsUiState = BankStatementsUiState(),
+  onRefreshBankStatements: (String?) -> Unit = {},
+  onUploadBankStatementPdf: (
+    fileName: String,
+    fileBytes: ByteArray,
+    fiscalPeriodKey: String,
+    parserId: String?,
+    password: String?,
+    strictReconciliation: Boolean,
+    onCompleted: () -> Unit,
+  ) -> Unit = { _, _, _, _, _, _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   if (state.adminSubSection != AdminSubSection.HUB) {
@@ -147,6 +160,16 @@ fun AdminScreen(
         onSaveRule = onSaveScheduledRule,
         onDeleteRule = onDeleteScheduledRule,
         onBack = { onSelectSubSection(AdminSubSection.HUB) },
+        modifier = modifier,
+      )
+    AdminSubSection.DOCUMENTS ->
+      BankStatementUploadScreen(
+        state = state,
+        bankState = bankStatementsState,
+        onBack = { onSelectSubSection(AdminSubSection.HUB) },
+        onRefresh = onRefreshBankStatements,
+        onUploadPdf = onUploadBankStatementPdf,
+        onNotify = onNotify,
         modifier = modifier,
       )
     AdminSubSection.BACKUP ->
@@ -499,6 +522,56 @@ private fun AdminHubView(
           testTag = "admin_card_scheduled",
           modifier = Modifier.weight(1f).fillMaxHeight(),
         )
+      }
+    }
+
+    // PDF documents upload card (Bank statements & future Invoices)
+    item {
+      Surface(
+        onClick = { onOpenSection(AdminSubSection.DOCUMENTS) },
+        modifier = Modifier.fillMaxWidth().testTag("admin_card_documents"),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, financeColors.cardBorder),
+      ) {
+        Row(
+          modifier = Modifier.padding(14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = financeColors.periodContainer,
+            modifier = Modifier.size(42.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Rounded.PictureAsPdf,
+                contentDescription = null,
+                tint = financeColors.periodAccent,
+                modifier = Modifier.size(22.dp),
+              )
+            }
+          }
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Documentos PDF",
+              style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+              text = "Cargar estados de cuenta (con contraseña) y facturas",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
       }
     }
 

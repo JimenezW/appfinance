@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -513,6 +514,7 @@ private fun DetailsManagerDialog(
   val financeColors = LocalFinanceColors.current
   var newDetailName by remember { mutableStateOf("") }
   var filterQuery by remember { mutableStateOf("") }
+  var editingDetail by remember { mutableStateOf<DetailItemEntity?>(null) }
   val visibleDetails =
     remember(details, filterQuery) {
       val q = filterQuery.trim().lowercase()
@@ -596,10 +598,19 @@ private fun DetailsManagerDialog(
               ) {
                 Text(
                   text = det.name,
-                  modifier = Modifier.weight(1f).alpha(if (det.isActive) 1f else 0.6f),
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier =
+                    Modifier.weight(1f)
+                      .clickable { editingDetail = det }
+                      .padding(end = 4.dp)
+                      .alpha(if (det.isActive) 1f else 0.6f),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                  IconButton(onClick = { onSaveDetail(det.copy(isPinned = !det.isPinned)) }) {
+                  IconButton(
+                    onClick = { onSaveDetail(det.copy(isPinned = !det.isPinned)) },
+                    modifier = Modifier.size(36.dp),
+                  ) {
                     Icon(
                       imageVector =
                         if (det.isPinned) Icons.Rounded.Star else Icons.Outlined.StarOutline,
@@ -611,7 +622,20 @@ private fun DetailsManagerDialog(
                       modifier = Modifier.size(18.dp),
                     )
                   }
-                  IconButton(onClick = { onDeleteDetail(det) }) {
+                  IconButton(
+                    onClick = { editingDetail = det },
+                    modifier = Modifier.size(36.dp),
+                  ) {
+                    Icon(
+                      Icons.Rounded.Edit,
+                      contentDescription = "Editar detalle",
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                  IconButton(
+                    onClick = { onDeleteDetail(det) },
+                    modifier = Modifier.size(36.dp),
+                  ) {
                     Icon(
                       Icons.Rounded.DeleteOutline,
                       contentDescription = "Eliminar detalle",
@@ -631,6 +655,49 @@ private fun DetailsManagerDialog(
       }
     },
     confirmButton = { TextButton(onClick = onDismiss) { Text("Listo") } },
+  )
+
+  editingDetail?.let { detail ->
+    DetailNameEditorDialog(
+      detail = detail,
+      onDismiss = { editingDetail = null },
+      onSave = { updated ->
+        onSaveDetail(updated)
+        editingDetail = null
+      },
+    )
+  }
+}
+
+@Composable
+private fun DetailNameEditorDialog(
+  detail: DetailItemEntity,
+  onDismiss: () -> Unit,
+  onSave: (DetailItemEntity) -> Unit,
+) {
+  var name by remember(detail.id) { mutableStateOf(detail.name) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Editar Detalle") },
+    text = {
+      OutlinedTextField(
+        value = name,
+        onValueChange = { name = it },
+        label = { Text("Nombre del detalle") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+    },
+    confirmButton = {
+      Button(
+        onClick = { onSave(detail.copy(name = name.trim())) },
+        enabled = name.isNotBlank(),
+      ) {
+        Text("Guardar")
+      }
+    },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
   )
 }
 
