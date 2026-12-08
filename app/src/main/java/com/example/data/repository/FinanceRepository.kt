@@ -74,7 +74,10 @@ class FinanceRepository(private val dao: FinanceDao) {
   }
 
   // --- Transactions ---
-  suspend fun recordTransaction(tx: FinanceTransactionEntity) {
+  suspend fun recordTransaction(
+    tx: FinanceTransactionEntity,
+    ensureMerchantName: String? = null,
+  ) {
     val now = System.currentTimeMillis()
     val pendingTx =
       tx.copy(
@@ -85,8 +88,20 @@ class FinanceRepository(private val dao: FinanceDao) {
         isDefault = false,
         deletedAtMillis = null,
       )
-    dao.insertTransactionAndUpdateBalance(pendingTx)
-    dao.insertSyncQueueItem(
+    val queueItems = mutableListOf<SyncQueueItemEntity>()
+    val newMerchant = resolveNewMerchantIfNeeded(ensureMerchantName)
+    if (newMerchant != null) {
+      queueItems.add(
+        SyncQueueItemEntity(
+          entityType = SyncEntityTypes.MERCHANT,
+          entityId = newMerchant.id,
+          operation = SyncOperations.UPSERT,
+          payloadJson = ApiJsonBuilder.merchantToJson(newMerchant).toString(),
+          createdAtMillis = now,
+        )
+      )
+    }
+    queueItems.add(
       SyncQueueItemEntity(
         entityType = SyncEntityTypes.TRANSACTION,
         entityId = pendingTx.id,
@@ -94,6 +109,25 @@ class FinanceRepository(private val dao: FinanceDao) {
         payloadJson = ApiJsonBuilder.transactionToJson(pendingTx).toString(),
         createdAtMillis = now,
       )
+    )
+    dao.recordTransactionWithQueueAtomic(
+      tx = pendingTx,
+      newMerchant = newMerchant,
+      queueItems = queueItems,
+    )
+  }
+
+  private suspend fun resolveNewMerchantIfNeeded(name: String?): MerchantEntity? {
+    val trimmed = name?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    val existing = dao.findMerchantByName(trimmed)
+    if (existing != null) return null
+    return MerchantEntity(
+      id = UUID.randomUUID().toString(),
+      name = trimmed,
+      sortOrder = 999,
+      isActive = true,
+      isDefault = false,
     )
   }
 
@@ -139,6 +173,7 @@ class FinanceRepository(private val dao: FinanceDao) {
     rule: ScheduledRuleEntity,
     tx: FinanceTransactionEntity,
     confirmedPeriodKey: String,
+    ensureMerchantName: String? = null,
   ) {
     val now = System.currentTimeMillis()
     val pendingTx =
@@ -150,13 +185,25 @@ class FinanceRepository(private val dao: FinanceDao) {
         isDefault = false,
         deletedAtMillis = null,
       )
-    dao.confirmScheduledRuleAtomic(rule, pendingTx, confirmedPeriodKey)
     val updatedRule =
       rule.copy(
         lastConfirmedPeriodKey = confirmedPeriodKey,
         snoozedUntilEpochDay = null,
       )
-    dao.insertSyncQueueItem(
+    val queueItems = mutableListOf<SyncQueueItemEntity>()
+    val newMerchant = resolveNewMerchantIfNeeded(ensureMerchantName)
+    if (newMerchant != null) {
+      queueItems.add(
+        SyncQueueItemEntity(
+          entityType = SyncEntityTypes.MERCHANT,
+          entityId = newMerchant.id,
+          operation = SyncOperations.UPSERT,
+          payloadJson = ApiJsonBuilder.merchantToJson(newMerchant).toString(),
+          createdAtMillis = now,
+        )
+      )
+    }
+    queueItems.add(
       SyncQueueItemEntity(
         entityType = SyncEntityTypes.TRANSACTION,
         entityId = pendingTx.id,
@@ -165,7 +212,7 @@ class FinanceRepository(private val dao: FinanceDao) {
         createdAtMillis = now,
       )
     )
-    dao.insertSyncQueueItem(
+    queueItems.add(
       SyncQueueItemEntity(
         entityType = SyncEntityTypes.SCHEDULED_RULE,
         entityId = updatedRule.id,
@@ -173,6 +220,13 @@ class FinanceRepository(private val dao: FinanceDao) {
         payloadJson = ApiJsonBuilder.scheduledRuleToJson(updatedRule).toString(),
         createdAtMillis = now,
       )
+    )
+    dao.confirmScheduledRuleWithQueueAtomic(
+      rule = rule,
+      tx = pendingTx,
+      confirmedPeriodKey = confirmedPeriodKey,
+      newMerchant = newMerchant,
+      queueItems = queueItems,
     )
   }
 
@@ -529,17 +583,6 @@ class FinanceRepository(private val dao: FinanceDao) {
         updatedAtMillis = now,
         deletedAtMillis = null,
       )
-    dao.insertBudget(created)
-    dao.insertSyncQueueItem(
-      SyncQueueItemEntity(
-        entityType = SyncEntityTypes.BUDGET,
-        entityId = created.id,
-        operation = SyncOperations.UPSERT,
-        payloadJson = ApiJsonBuilder.budgetToJson(created).toString(),
-        createdAtMillis = now,
-      )
-    )
-
     // Materialize inherited/catalog baseline items so editing one category preserves the rest
     val materialized = mutableListOf<com.example.data.local.BudgetItemEntity>()
     baselineCategories.forEach { cat ->
@@ -583,20 +626,34 @@ class FinanceRepository(private val dao: FinanceDao) {
         )
       }
     }
-    if (materialized.isNotEmpty()) {
-      dao.insertBudgetItems(materialized)
-      materialized.forEach { item ->
-        dao.insertSyncQueueItem(
+    val queueItems =
+      buildList {
+        add(
           SyncQueueItemEntity(
-            entityType = SyncEntityTypes.BUDGET_ITEM,
-            entityId = item.id,
+            entityType = SyncEntityTypes.BUDGET,
+            entityId = created.id,
             operation = SyncOperations.UPSERT,
-            payloadJson = ApiJsonBuilder.budgetItemToJson(item).toString(),
+            payloadJson = ApiJsonBuilder.budgetToJson(created).toString(),
             createdAtMillis = now,
           )
         )
+        materialized.forEach { item ->
+          add(
+            SyncQueueItemEntity(
+              entityType = SyncEntityTypes.BUDGET_ITEM,
+              entityId = item.id,
+              operation = SyncOperations.UPSERT,
+              payloadJson = ApiJsonBuilder.budgetItemToJson(item).toString(),
+              createdAtMillis = now,
+            )
+          )
+        }
       }
-    }
+    dao.upsertBudgetAndQueueAtomic(
+      budget = created,
+      budgetItems = materialized,
+      queueItems = queueItems,
+    )
     return created
   }
 
@@ -625,6 +682,9 @@ class FinanceRepository(private val dao: FinanceDao) {
         it.classificationId == classificationId
       }
 
+    val upserts = mutableListOf<com.example.data.local.BudgetItemEntity>()
+    val queueItems = mutableListOf<SyncQueueItemEntity>()
+
     // Upsert root classification budget item
     val rootItemId =
       com.example.domain.BudgetEngine.budgetItemId(budget.id, classificationId, null)
@@ -644,8 +704,8 @@ class FinanceRepository(private val dao: FinanceDao) {
         updatedAtMillis = now,
         deletedAtMillis = null,
       )
-    dao.insertBudgetItem(rootItem)
-    dao.insertSyncQueueItem(
+    upserts.add(rootItem)
+    queueItems.add(
       SyncQueueItemEntity(
         entityType = SyncEntityTypes.BUDGET_ITEM,
         entityId = rootItem.id,
@@ -679,8 +739,8 @@ class FinanceRepository(private val dao: FinanceDao) {
             updatedAtMillis = now,
             deletedAtMillis = null,
           )
-        dao.insertBudgetItem(subItem)
-        dao.insertSyncQueueItem(
+        upserts.add(subItem)
+        queueItems.add(
           SyncQueueItemEntity(
             entityType = SyncEntityTypes.BUDGET_ITEM,
             entityId = subItem.id,
@@ -691,20 +751,25 @@ class FinanceRepository(private val dao: FinanceDao) {
         )
       }
 
-    existingItems
-      .filter { it.detailId != null && it.detailId !in activeDetailIds }
-      .forEach { obsolete ->
-        dao.softDeleteBudgetItem(obsolete.id, now)
-        dao.insertSyncQueueItem(
-          SyncQueueItemEntity(
-            entityType = SyncEntityTypes.BUDGET_ITEM,
-            entityId = obsolete.id,
-            operation = SyncOperations.DELETE,
-            payloadJson = ApiJsonBuilder.budgetItemToJson(obsolete).toString(),
-            createdAtMillis = now,
-          )
+    val obsoleteItems = existingItems.filter { it.detailId != null && it.detailId !in activeDetailIds }
+    obsoleteItems.forEach { obsolete ->
+      queueItems.add(
+        SyncQueueItemEntity(
+          entityType = SyncEntityTypes.BUDGET_ITEM,
+          entityId = obsolete.id,
+          operation = SyncOperations.DELETE,
+          payloadJson = ApiJsonBuilder.budgetItemToJson(obsolete).toString(),
+          createdAtMillis = now,
         )
-      }
+      )
+    }
+
+    dao.applyBudgetItemsAndQueueAtomic(
+      upserts = upserts,
+      softDeleteBudgetItemIds = obsoleteItems.map { it.id },
+      deletedAtMillis = now,
+      queueItems = queueItems,
+    )
   }
 
   suspend fun deleteBudgetCategory(
@@ -726,9 +791,9 @@ class FinanceRepository(private val dao: FinanceDao) {
       dao.getActiveBudgetItemsByBudgetIdOnce(budget.id).filter {
         it.classificationId == classificationId
       }
-    toRemove.forEach { item ->
-      dao.softDeleteBudgetItem(item.id, now)
-      dao.insertSyncQueueItem(
+    if (toRemove.isEmpty()) return
+    val queueItems =
+      toRemove.map { item ->
         SyncQueueItemEntity(
           entityType = SyncEntityTypes.BUDGET_ITEM,
           entityId = item.id,
@@ -736,8 +801,13 @@ class FinanceRepository(private val dao: FinanceDao) {
           payloadJson = ApiJsonBuilder.budgetItemToJson(item).toString(),
           createdAtMillis = now,
         )
-      )
-    }
+      }
+    dao.applyBudgetItemsAndQueueAtomic(
+      upserts = emptyList(),
+      softDeleteBudgetItemIds = toRemove.map { it.id },
+      deletedAtMillis = now,
+      queueItems = queueItems,
+    )
   }
 
   suspend fun saveBudgetHeader(
@@ -767,15 +837,19 @@ class FinanceRepository(private val dao: FinanceDao) {
         updatedAtMillis = now,
         deletedAtMillis = null,
       )
-    dao.insertBudget(updated)
-    dao.insertSyncQueueItem(
-      SyncQueueItemEntity(
-        entityType = SyncEntityTypes.BUDGET,
-        entityId = updated.id,
-        operation = SyncOperations.UPSERT,
-        payloadJson = ApiJsonBuilder.budgetToJson(updated).toString(),
-        createdAtMillis = now,
-      )
+    dao.upsertBudgetAndQueueAtomic(
+      budget = updated,
+      budgetItems = emptyList(),
+      queueItems =
+        listOf(
+          SyncQueueItemEntity(
+            entityType = SyncEntityTypes.BUDGET,
+            entityId = updated.id,
+            operation = SyncOperations.UPSERT,
+            payloadJson = ApiJsonBuilder.budgetToJson(updated).toString(),
+            createdAtMillis = now,
+          )
+        ),
     )
   }
 
@@ -799,32 +873,8 @@ class FinanceRepository(private val dao: FinanceDao) {
         updatedAtMillis = now,
         deletedAtMillis = null,
       )
-    dao.insertBudget(targetBudget)
-    dao.insertSyncQueueItem(
-      SyncQueueItemEntity(
-        entityType = SyncEntityTypes.BUDGET,
-        entityId = targetBudget.id,
-        operation = SyncOperations.UPSERT,
-        payloadJson = ApiJsonBuilder.budgetToJson(targetBudget).toString(),
-        createdAtMillis = now,
-      )
-    )
 
-    // Soft-delete existing target items before cloning
     val oldItems = dao.getActiveBudgetItemsByBudgetIdOnce(budgetId)
-    oldItems.forEach { item ->
-      dao.softDeleteBudgetItem(item.id, now)
-      dao.insertSyncQueueItem(
-        SyncQueueItemEntity(
-          entityType = SyncEntityTypes.BUDGET_ITEM,
-          entityId = item.id,
-          operation = SyncOperations.DELETE,
-          payloadJson = ApiJsonBuilder.budgetItemToJson(item).toString(),
-          createdAtMillis = now,
-        )
-      )
-    }
-
     val clonedItems = mutableListOf<com.example.data.local.BudgetItemEntity>()
     sourceSummary.categories.forEach { cat ->
       val rootId = com.example.domain.BudgetEngine.budgetItemId(budgetId, cat.classificationId, null)
@@ -867,20 +917,48 @@ class FinanceRepository(private val dao: FinanceDao) {
         )
       }
     }
-    if (clonedItems.isNotEmpty()) {
-      dao.insertBudgetItems(clonedItems)
-      clonedItems.forEach { item ->
-        dao.insertSyncQueueItem(
+
+    val queueItems =
+      buildList {
+        add(
           SyncQueueItemEntity(
-            entityType = SyncEntityTypes.BUDGET_ITEM,
-            entityId = item.id,
+            entityType = SyncEntityTypes.BUDGET,
+            entityId = targetBudget.id,
             operation = SyncOperations.UPSERT,
-            payloadJson = ApiJsonBuilder.budgetItemToJson(item).toString(),
+            payloadJson = ApiJsonBuilder.budgetToJson(targetBudget).toString(),
             createdAtMillis = now,
           )
         )
+        oldItems.forEach { item ->
+          add(
+            SyncQueueItemEntity(
+              entityType = SyncEntityTypes.BUDGET_ITEM,
+              entityId = item.id,
+              operation = SyncOperations.DELETE,
+              payloadJson = ApiJsonBuilder.budgetItemToJson(item).toString(),
+              createdAtMillis = now,
+            )
+          )
+        }
+        clonedItems.forEach { item ->
+          add(
+            SyncQueueItemEntity(
+              entityType = SyncEntityTypes.BUDGET_ITEM,
+              entityId = item.id,
+              operation = SyncOperations.UPSERT,
+              payloadJson = ApiJsonBuilder.budgetItemToJson(item).toString(),
+              createdAtMillis = now,
+            )
+          )
+        }
       }
-    }
+    dao.upsertBudgetAndQueueAtomic(
+      budget = targetBudget,
+      budgetItems = clonedItems,
+      softDeleteBudgetItemIds = oldItems.map { it.id },
+      deletedAtMillis = now,
+      queueItems = queueItems,
+    )
     return clonedItems.size
   }
 
@@ -926,9 +1004,8 @@ class FinanceRepository(private val dao: FinanceDao) {
           deletedAtMillis = null,
         )
       }
-    dao.insertBudgetItems(toUpsert)
-    toUpsert.forEach { item ->
-      dao.insertSyncQueueItem(
+    val queueItems =
+      toUpsert.map { item ->
         SyncQueueItemEntity(
           entityType = SyncEntityTypes.BUDGET_ITEM,
           entityId = item.id,
@@ -936,8 +1013,11 @@ class FinanceRepository(private val dao: FinanceDao) {
           payloadJson = ApiJsonBuilder.budgetItemToJson(item).toString(),
           createdAtMillis = now,
         )
-      )
-    }
+      }
+    dao.applyBudgetItemsAndQueueAtomic(
+      upserts = toUpsert,
+      queueItems = queueItems,
+    )
     return toUpsert.size
   }
 }

@@ -197,7 +197,7 @@ class DatabaseMigrationTest {
       }
     helper.writableDatabase.close()
 
-    // 2. Open with Room v5 + MIGRATION_3_4 + MIGRATION_4_5 (runs Room's strict schema validation!)
+    // 2. Open with Room v6 + MIGRATION_3_4 + MIGRATION_4_5 + MIGRATION_5_6 (runs Room's strict schema validation!)
     val migratedDb =
       Room.databaseBuilder(context, AppDatabase::class.java, dbName)
         .addMigrations(
@@ -205,6 +205,7 @@ class DatabaseMigrationTest {
           AppDatabase.MIGRATION_2_3,
           AppDatabase.MIGRATION_3_4,
           AppDatabase.MIGRATION_4_5,
+          AppDatabase.MIGRATION_5_6,
         )
         .allowMainThreadQueries()
         .build()
@@ -263,6 +264,9 @@ class DatabaseMigrationTest {
 
       assertNotNull(settings)
       assertNotNull(UUID.fromString(settings!!.deviceId))
+      assertEquals(0L, settings.lastPullSuccessMillis)
+      assertEquals(0L, settings.nextAllowedAttemptMillis)
+      assertEquals(0, settings.consecutiveFailures)
     } finally {
       migratedDb.close()
       context.deleteDatabase(dbName)
