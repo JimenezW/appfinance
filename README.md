@@ -50,7 +50,7 @@ Aplicación móvil Android **offline-first** para gestión de finanzas personale
 ### 6. Administración, Biometría y Sincronización Wi-Fi (`AdminScreen` + `SyncAndExportSection`)
 - CRUD completo offline-first de **Clasificaciones**, **Detalles**, **Cuentas**, **Comercios** y **Reglas Recurrentes**.
 - Bloqueo opcional de la app con **Biometría / PIN del dispositivo** (`BiometricLockHelper`).
-- Sincronización bidireccional automática por Wi-Fi (`POST /api/v1/sync/batch` y `GET /api/v1/sync/changes?since=...`) con cola *outbox* persistente, manejo de idempotencia y reintentos con *exponential backoff*.
+- Sincronización bidireccional automática por Wi-Fi (`POST /api/v1/sync/batch` y `GET /api/v1/sync/changes?since=...`) con cola *outbox* persistente, debounce de **15s** en envío automático, cooldown de **60 min** para pull automático, worker periódico cada **12h**, backoff exponencial persistido (`30s → 2m → 10m`) y telemetría diaria local.
 - Exportación manual de respaldos en **JSON** y **CSV**.
 
 ---
@@ -60,12 +60,12 @@ Aplicación móvil Android **offline-first** para gestión de finanzas personale
 La comunicación con el servidor (`backFinanceApp`) utiliza el esquema **ECDSA P-256 por dispositivo + Enrolamiento controlado de un solo uso**:
 
 1. **HTTPS estricto:** `network_security_config.xml` prohíbe tráfico HTTP en texto plano (`cleartextTrafficPermitted="false"`).
-2. **URL inyectada en compilación:** el usuario final **no** configura ni visualiza la URL del backend; se inyecta desde `.env` / `.env.example` en `BuildConfig.API_BASE_URL`.
-3. **Identidad en hardware (`AndroidKeyStore`):** [`AndroidKeyStoreDeviceSigner`](file:///home/antigravity/JimenezW/appfinance/app/src/main/java/com/example/data/security/DeviceKeyManager.kt) genera un par de llaves `EC` (`secp256r1`) cuya llave privada nunca abandona el hardware seguro.
-4. **Firma por petición:** [`DeviceSignatureInterceptor`](file:///home/antigravity/JimenezW/appfinance/app/src/main/java/com/example/data/security/DeviceSignatureInterceptor.kt) firma toda petición a `/api/v1/*` con `X-Device-Id`, `X-Timestamp` (±5 min), `X-Nonce` (anti-replay) y `X-Signature` (`SHA256withECDSA` sobre método, ruta+query y SHA-256 del cuerpo).
+2. **URL inyectada en compilación:** el usuario final **no** configura ni visualiza la URL del backend; se inyecta desde `.env` (ignorado por Git) o CI Secrets en `BuildConfig.API_BASE_URL`.
+3. **Identidad en hardware (`AndroidKeyStore`):** [`AndroidKeyStoreDeviceSigner`](app/src/main/java/com/example/data/security/DeviceKeyManager.kt) genera un par de llaves `EC` (`secp256r1`) cuya llave privada nunca abandona el hardware seguro.
+4. **Firma por petición:** [`DeviceSignatureInterceptor`](app/src/main/java/com/example/data/security/DeviceSignatureInterceptor.kt) firma toda petición a `/api/v1/*` con `X-Device-Id`, `X-Timestamp` (±5 min), `X-Nonce` (anti-replay) y `X-Signature` (`SHA256withECDSA` sobre método, ruta+query y SHA-256 del cuerpo).
 5. **Vinculación controlada (TOFU):** en el primer contacto el usuario ingresa el **código de vinculación de un solo uso** (`X-Enrollment-Token`) emitido desde el administrador web. Una vez vinculado (`isDeviceEnrolled = true`), el código se borra localmente y el campo se oculta.
 
-> Consulta la lista completa de validaciones y ajustes recomendados del lado del servidor en [docs/AJUSTES_BACKEND_SEGURIDAD_Y_ENROLAMIENTO.md](docs/AJUSTES_BACKEND_SEGURIDAD_Y_ENROLAMIENTO.md) y la referencia de contratos en [docs/02-guia-integracion-app-movil-seguridad-y-apis.md](docs/02-guia-integracion-app-movil-seguridad-y-apis.md).
+> Consulta el estado funcional y técnico actualizado en [docs/ESTADO_ACTUAL_APP_MOVIL.md](docs/ESTADO_ACTUAL_APP_MOVIL.md), las validaciones del lado del servidor en [docs/AJUSTES_BACKEND_SEGURIDAD_Y_ENROLAMIENTO.md](docs/AJUSTES_BACKEND_SEGURIDAD_Y_ENROLAMIENTO.md) y la referencia de contratos en [docs/02-guia-integracion-app-movil-seguridad-y-apis.md](docs/02-guia-integracion-app-movil-seguridad-y-apis.md).
 
 ---
 
@@ -76,7 +76,7 @@ app/src/main/java/com/example/
 ├── MainActivity.kt                        # Host Compose, navegación adaptativa, biometría y deep-links
 ├── data/
 │   ├── local/
-│   │   ├── AppDatabase.kt                 # Room DB v5 + migraciones MIGRATION_1_2 .. MIGRATION_4_5
+│   │   ├── AppDatabase.kt                 # Room DB v6 + migraciones MIGRATION_1_2 .. MIGRATION_5_6
 │   │   ├── DatabaseSeeder.kt              # Catálogo inicial determinista (UUIDv5)
 │   │   ├── Entities.kt                    # Entidades Room (transacciones, catálogos, presupuestos, sync)
 │   │   ├── FinanceDao.kt                  # Queries reactivas (Flow) y operaciones atómicas (@Transaction)
@@ -93,10 +93,11 @@ app/src/main/java/com/example/
 │   │   └── DeviceSignatureInterceptor.kt  # Interceptor OkHttp de firma criptográfica
 │   └── sync/
 │       ├── ApiJsonBuilder.kt              # Serialización JSON de lotes y exportaciones
-│       ├── SyncManager.kt                 # Orquestador push/pull, backoff y estado de enrolamiento
+│       ├── SyncManager.kt                 # Orquestador push/pull, cooldown, backoff y singleton compartido
+│       ├── SyncTelemetryStore.kt          # Contadores diarios locales de consumo API
 │       ├── SyncTransport.kt               # Cliente OkHttp + construcción de endpoints /api/v1/*
 │       ├── WifiConnectivityObserver.kt    # Monitor de red Wi-Fi no medida
-│       └── WifiSyncWorker.kt              # WorkManager de sincronización automática en Wi-Fi
+│       └── WifiSyncWorker.kt              # WorkManager de sincronización automática en Wi-Fi (12h)
 ├── domain/
 │   ├── BudgetEngine.kt                    # Motor de presupuestos, rollover, burn rate y sugerencias
 │   ├── FiscalPeriodCalculator.kt          # Cálculo de periodos fiscales (corte día 15) y formato MXN
@@ -122,15 +123,15 @@ app/src/main/java/com/example/
 
 El proyecto utiliza `secrets-gradle-plugin` ([app/build.gradle.kts](app/build.gradle.kts)) para inyectar variables en `BuildConfig`:
 
-1. **Desarrollo (valor por defecto):** definido en [.env.example](.env.example):
+1. **Plantilla base (sin URLs reales):** [.env.example](.env.example) define un placeholder genérico (`https://api.example.com`).
+2. **Override local:** copia `.env.example` a `.env` en la raíz (ignorado por Git) y configura tu URL real:
    ```properties
-   API_BASE_URL=https://backfinanceapp-dev.onrender.com
+   API_BASE_URL=https://tu-servidor-backend.com
    ```
-2. **Override local:** crea un archivo `.env` en la raíz (ignorado por Git) con tu URL:
-   ```properties
-   API_BASE_URL=https://tu-servidor-produccion.com
-   ```
-3. **CI/CD (GitHub Actions):** el workflow [.github/workflows/android-ci.yml](.github/workflows/android-ci.yml) lee opcionalmente el secret `API_BASE_URL` del repositorio para generar `.env` antes de compilar.
+3. **CI/CD (GitHub Actions):** el workflow [.github/workflows/android-ci.yml](.github/workflows/android-ci.yml) lee el secret `API_BASE_URL` del repositorio para generar `.env` antes de compilar.
+
+> [!IMPORTANT]
+> Nunca registres URLs reales de servidores de desarrollo/producción, tokens ni keystores en archivos versionados. Utiliza `.env` en local y GitHub Secrets en CI.
 
 ---
 

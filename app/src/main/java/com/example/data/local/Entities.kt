@@ -285,8 +285,6 @@ data class SyncSettingsEntity(
 ) {
   companion object {
     val DEFAULT_API_BASE_URL: String
-      get() = com.example.BuildConfig.API_BASE_URL.trim().ifBlank {
-        "https://backfinanceapp-dev.onrender.com"
-      }
+      get() = com.example.BuildConfig.API_BASE_URL.trim()
   }
 }
