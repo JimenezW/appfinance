@@ -279,6 +279,9 @@ data class SyncSettingsEntity(
   val lastAttemptMillis: Long? = null,
   val lastSyncServerMillis: Long = 0L,
   val lastSyncMessage: String? = null,
+  val lastPullSuccessMillis: Long = 0L,
+  val nextAllowedAttemptMillis: Long = 0L,
+  val consecutiveFailures: Int = 0,
 ) {
   companion object {
     val DEFAULT_API_BASE_URL: String

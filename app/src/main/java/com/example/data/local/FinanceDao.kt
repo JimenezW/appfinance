@@ -201,6 +201,9 @@ interface FinanceDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertSyncQueueItem(item: SyncQueueItemEntity): Long
 
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertSyncQueueItems(items: List<SyncQueueItemEntity>)
+
   @Query(
     "UPDATE sync_queue SET syncStatus = 'SYNCED', syncedAtMillis = :syncedAtMillis, lastAttemptMillis = :syncedAtMillis, lastError = NULL WHERE id IN (:ids)"
   )
@@ -327,6 +330,76 @@ interface FinanceDao {
         snoozedUntilEpochDay = null,
       )
     )
+  }
+
+  @Transaction
+  suspend fun recordTransactionWithQueueAtomic(
+    tx: FinanceTransactionEntity,
+    newMerchant: MerchantEntity? = null,
+    queueItems: List<SyncQueueItemEntity>,
+  ) {
+    if (newMerchant != null) {
+      insertMerchant(newMerchant)
+    }
+    insertTransactionAndUpdateBalance(tx)
+    if (queueItems.isNotEmpty()) {
+      insertSyncQueueItems(queueItems)
+    }
+  }
+
+  @Transaction
+  suspend fun confirmScheduledRuleWithQueueAtomic(
+    rule: ScheduledRuleEntity,
+    tx: FinanceTransactionEntity,
+    confirmedPeriodKey: String,
+    newMerchant: MerchantEntity? = null,
+    queueItems: List<SyncQueueItemEntity>,
+  ) {
+    if (newMerchant != null) {
+      insertMerchant(newMerchant)
+    }
+    confirmScheduledRuleAtomic(rule, tx, confirmedPeriodKey)
+    if (queueItems.isNotEmpty()) {
+      insertSyncQueueItems(queueItems)
+    }
+  }
+
+  @Transaction
+  suspend fun upsertBudgetAndQueueAtomic(
+    budget: BudgetEntity,
+    budgetItems: List<BudgetItemEntity>,
+    softDeleteBudgetItemIds: List<String> = emptyList(),
+    deletedAtMillis: Long = System.currentTimeMillis(),
+    queueItems: List<SyncQueueItemEntity>,
+  ) {
+    insertBudget(budget)
+    softDeleteBudgetItemIds.forEach { itemId ->
+      softDeleteBudgetItem(itemId, deletedAtMillis)
+    }
+    if (budgetItems.isNotEmpty()) {
+      insertBudgetItems(budgetItems)
+    }
+    if (queueItems.isNotEmpty()) {
+      insertSyncQueueItems(queueItems)
+    }
+  }
+
+  @Transaction
+  suspend fun applyBudgetItemsAndQueueAtomic(
+    upserts: List<BudgetItemEntity>,
+    softDeleteBudgetItemIds: List<String> = emptyList(),
+    deletedAtMillis: Long = System.currentTimeMillis(),
+    queueItems: List<SyncQueueItemEntity>,
+  ) {
+    if (upserts.isNotEmpty()) {
+      insertBudgetItems(upserts)
+    }
+    softDeleteBudgetItemIds.forEach { itemId ->
+      softDeleteBudgetItem(itemId, deletedAtMillis)
+    }
+    if (queueItems.isNotEmpty()) {
+      insertSyncQueueItems(queueItems)
+    }
   }
 
   @Transaction

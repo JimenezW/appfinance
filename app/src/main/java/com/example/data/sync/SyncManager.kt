@@ -37,20 +37,21 @@ data class SyncRuntimeStatus(
   val lastSentCount: Int = 0,
   val lastPulledCount: Int = 0,
   val diagnosticReport: String? = null,
+  val isRetryableFailure: Boolean = false,
+  val isBackoffActive: Boolean = false,
 )
 
 class SyncManager(
   private val dao: FinanceDao,
   private val transport: SyncTransport,
+  private val clockMillis: () -> Long = { System.currentTimeMillis() },
+  private val telemetry: SyncTelemetryRecorder = NoOpSyncTelemetryRecorder,
+  private val mutex: Mutex = Mutex(),
 ) {
-  private val mutex = Mutex()
-  private var rateLimitBackoffMs: Long = 0L
-  private var nextAllowedAttemptMillis: Long = 0L
-
   private val _runtimeStatus = MutableStateFlow(SyncRuntimeStatus())
   val runtimeStatus: StateFlow<SyncRuntimeStatus> = _runtimeStatus.asStateFlow()
 
-  suspend fun previewPendingBatchPayload(): SyncBatchPayload {
+  suspend fun previewPendingBatchPayload(prettyPrint: Boolean = false): SyncBatchPayload {
     val queueItems = dao.getPendingSyncQueueOnce()
     val unsyncedTxs = dao.getPendingTransactionsOnce()
     val classifications = dao.observeAllClassifications().first().associateBy { it.id }
@@ -66,6 +67,8 @@ class SyncManager(
       detailsById = details,
       accountsById = accounts,
       deviceId = settings.deviceId,
+      nowMillis = clockMillis(),
+      prettyPrint = prettyPrint,
     )
   }
 
@@ -92,15 +95,27 @@ class SyncManager(
       isEnrolled = settings.isDeviceEnrolled,
     )
 
+  private fun isWithinAutoPullCooldown(settings: SyncSettingsEntity, nowMillis: Long): Boolean {
+    return settings.lastPullSuccessMillis > 0L &&
+      (nowMillis - settings.lastPullSuccessMillis) in 0L until PULL_COOLDOWN_MS
+  }
+
+  private fun isWithinManualPullCooldown(settings: SyncSettingsEntity, nowMillis: Long): Boolean {
+    return settings.lastPullSuccessMillis > 0L &&
+      (nowMillis - settings.lastPullSuccessMillis) in 0L until MANUAL_PULL_COOLDOWN_MS
+  }
+
   /**
    * Pushes pending offline records to POST /api/v1/sync/batch with ECDSA P-256 signature,
-   * handles partial failures & security error codes (401/403/429), and optionally pulls
-   * differential changes from GET /api/v1/sync/changes.
+   * handles partial failures & security/quota error codes (401/403/429/5xx), and optionally pulls
+   * differential changes from GET /api/v1/sync/changes?since=<millis>.
    */
   suspend fun syncPendingIfReady(
     isWifiConnected: Boolean,
     forceAttemptWhenNotWifi: Boolean = false,
     pullAfterPush: Boolean = false,
+    respectBackoff: Boolean = false,
+    respectPullCooldown: Boolean = false,
   ): SyncRuntimeStatus =
     mutex.withLock {
       val settings = ensureDeviceSettings()
@@ -112,23 +127,41 @@ class SyncManager(
         ).also { _runtimeStatus.value = it }
       }
 
-      val nowCheck = System.currentTimeMillis()
-      if (!forceAttemptWhenNotWifi && nowCheck < nextAllowedAttemptMillis) {
-        val waitSec = ((nextAllowedAttemptMillis - nowCheck) / 1000L).coerceAtLeast(1L)
+      val nowCheck = clockMillis()
+      if (respectBackoff && nowCheck < settings.nextAllowedAttemptMillis) {
+        val waitSec = ((settings.nextAllowedAttemptMillis - nowCheck) / 1000L).coerceAtLeast(1L)
         return SyncRuntimeStatus(
           phase = SyncPhase.ERROR,
-          message = "Límite de peticiones alcanzado. Reintentando en ${waitSec}s.",
+          message = "Sincronización en pausa por límite/cuota. Reintento en ${waitSec}s.",
+          isRetryableFailure = false,
+          isBackoffActive = true,
         ).also { _runtimeStatus.value = it }
       }
 
-      val batch = previewPendingBatchPayload()
+      val batch = previewPendingBatchPayload(prettyPrint = false)
 
-      if (batch.totalItems == 0 && !pullAfterPush) {
-        return SyncRuntimeStatus(
-          phase = SyncPhase.SYNCED,
-          message = "Todos los registros están sincronizados",
-          lastSentCount = 0,
-        ).also { _runtimeStatus.value = it }
+      if (batch.totalItems == 0) {
+        if (!pullAfterPush) {
+          return SyncRuntimeStatus(
+            phase = SyncPhase.SYNCED,
+            message = "Todos los registros están sincronizados",
+            lastSentCount = 0,
+          ).also { _runtimeStatus.value = it }
+        }
+        if (respectPullCooldown && isWithinAutoPullCooldown(settings, nowCheck)) {
+          return SyncRuntimeStatus(
+            phase = SyncPhase.SYNCED,
+            message = "Todos los registros están sincronizados",
+            lastSentCount = 0,
+          ).also { _runtimeStatus.value = it }
+        }
+        if (!respectPullCooldown && isWithinManualPullCooldown(settings, nowCheck)) {
+          return SyncRuntimeStatus(
+            phase = SyncPhase.SYNCED,
+            message = "Ya sincronizado hace unos segundos",
+            lastSentCount = 0,
+          ).also { _runtimeStatus.value = it }
+        }
       }
 
       if (!isWifiConnected && !forceAttemptWhenNotWifi) {
@@ -157,7 +190,8 @@ class SyncManager(
           )
 
         val batchUrl = SyncUrlHelper.syncBatchUrl(activeSettings.apiEndpointUrl)
-        val now = System.currentTimeMillis()
+        val now = clockMillis()
+        telemetry.recordBatchCall()
         var result =
           transport.postJson(
             endpointUrl = batchUrl,
@@ -167,6 +201,7 @@ class SyncManager(
 
         // Auto-retry once on REPLAY_DETECTED with fresh nonce + timestamp
         if (result is SyncTransportResult.Failure && result.errorCode == "REPLAY_DETECTED") {
+          telemetry.recordBatchCall()
           result =
             transport.postJson(
               endpointUrl = batchUrl,
@@ -177,8 +212,6 @@ class SyncManager(
 
         when (result) {
           is SyncTransportResult.Success -> {
-            rateLimitBackoffMs = 0L
-            nextAllowedAttemptMillis = 0L
             try {
               val outcome = applyBatchSuccessResponse(batch, result.responseBody, now)
               sentCount = outcome.syncedCount
@@ -188,6 +221,16 @@ class SyncManager(
                 } else {
                   "Sincronizados ${outcome.syncedCount} registros (HTTP ${result.httpCode})"
                 }
+              val nextServerCursor =
+                if (
+                  outcome.serverTimestampMillis != null &&
+                    outcome.serverTimestampMillis > 0L &&
+                    activeSettings.lastSyncServerMillis > 0L
+                ) {
+                  maxOf(activeSettings.lastSyncServerMillis, outcome.serverTimestampMillis)
+                } else {
+                  activeSettings.lastSyncServerMillis
+                }
               activeSettings =
                 activeSettings.copy(
                   isDeviceEnrolled = true,
@@ -196,6 +239,9 @@ class SyncManager(
                   apiAuthToken = "",
                   lastSuccessfulSyncMillis = now,
                   lastAttemptMillis = now,
+                  lastSyncServerMillis = nextServerCursor,
+                  nextAllowedAttemptMillis = 0L,
+                  consecutiveFailures = 0,
                   lastSyncMessage = msg,
                 )
               dao.upsertSyncSettings(activeSettings)
@@ -241,7 +287,20 @@ class SyncManager(
 
       // Pull differential changes from GET /api/v1/sync/changes?since=<millis>
       if (pullAfterPush) {
-        return executePullLocked(activeSettings, sentCount)
+        if (respectPullCooldown && isWithinAutoPullCooldown(activeSettings, clockMillis())) {
+          return SyncRuntimeStatus(
+            phase = SyncPhase.SYNCED,
+            message =
+              if (sentCount > 0) "Sincronizados $sentCount registros"
+              else "Todos los registros están sincronizados",
+            lastSentCount = sentCount,
+          ).also { _runtimeStatus.value = it }
+        }
+        return executePullLocked(
+          settings = activeSettings,
+          lastSentCount = sentCount,
+          isAutomatic = respectPullCooldown,
+        )
       }
 
       return SyncRuntimeStatus(
@@ -255,6 +314,8 @@ class SyncManager(
     isWifiConnected: Boolean,
     forceAttemptWhenNotWifi: Boolean = false,
     sinceMillisOverride: Long? = null,
+    respectBackoff: Boolean = false,
+    respectPullCooldown: Boolean = false,
   ): SyncRuntimeStatus =
     mutex.withLock {
       val settings = ensureDeviceSettings()
@@ -263,6 +324,34 @@ class SyncManager(
           phase = SyncPhase.REVOKED,
           message = "Dispositivo revocado por el servidor. Sincronización detenida.",
         ).also { _runtimeStatus.value = it }
+      }
+      val nowCheck = clockMillis()
+      if (respectBackoff && nowCheck < settings.nextAllowedAttemptMillis) {
+        val waitSec = ((settings.nextAllowedAttemptMillis - nowCheck) / 1000L).coerceAtLeast(1L)
+        return SyncRuntimeStatus(
+          phase = SyncPhase.ERROR,
+          message = "Sincronización en pausa por límite/cuota. Reintento en ${waitSec}s.",
+          isRetryableFailure = false,
+          isBackoffActive = true,
+        ).also { _runtimeStatus.value = it }
+      }
+      if (respectPullCooldown && isWithinAutoPullCooldown(settings, nowCheck)) {
+        return SyncRuntimeStatus(
+          phase = SyncPhase.SYNCED,
+          message = "Todos los registros están sincronizados",
+        ).also { _runtimeStatus.value = it }
+      }
+      if (sinceMillisOverride == 0L) {
+        val lastFull = telemetry.snapshot().lastFullHistoryPullMillis
+        if (lastFull > 0L && (nowCheck - lastFull) in 0L until FULL_HISTORY_COOLDOWN_MS) {
+          val waitMin =
+            (((FULL_HISTORY_COOLDOWN_MS - (nowCheck - lastFull)) + 59_999L) / 60_000L)
+              .coerceAtLeast(1L)
+          return SyncRuntimeStatus(
+            phase = SyncPhase.SYNCED,
+            message = "Histórico descargado recientemente. Espera ${waitMin} min para repetir.",
+          ).also { _runtimeStatus.value = it }
+        }
       }
       if (!isWifiConnected && !forceAttemptWhenNotWifi) {
         return SyncRuntimeStatus(
@@ -280,6 +369,7 @@ class SyncManager(
         settings = settings,
         lastSentCount = 0,
         sinceMillisOverride = sinceMillisOverride,
+        isAutomatic = respectPullCooldown,
       )
     }
 
@@ -287,6 +377,7 @@ class SyncManager(
     settings: SyncSettingsEntity,
     lastSentCount: Int,
     sinceMillisOverride: Long? = null,
+    isAutomatic: Boolean = false,
   ): SyncRuntimeStatus {
     _runtimeStatus.value =
       SyncRuntimeStatus(
@@ -297,9 +388,16 @@ class SyncManager(
         lastSentCount = lastSentCount,
       )
 
-    val effectiveSince = sinceMillisOverride ?: settings.lastSyncServerMillis
+    // Guard against repeatedly sending since=0 automatically if a previous pull already ran
+    val effectiveSince =
+      when {
+        sinceMillisOverride != null -> sinceMillisOverride
+        isAutomatic && settings.lastSyncServerMillis == 0L && settings.lastPullSuccessMillis > 0L ->
+          settings.lastPullSuccessMillis
+        else -> settings.lastSyncServerMillis
+      }
     val url = SyncUrlHelper.syncChangesUrl(settings.apiEndpointUrl, effectiveSince)
-    val now = System.currentTimeMillis()
+    val now = clockMillis()
     var result = transport.getJson(endpointUrl = url, authContext = authContextFrom(settings))
     if (result is SyncTransportResult.Failure && result.errorCode == "REPLAY_DETECTED") {
       result = transport.getJson(endpointUrl = url, authContext = authContextFrom(settings))
@@ -307,16 +405,22 @@ class SyncManager(
 
     return when (result) {
       is SyncTransportResult.Success -> {
-        rateLimitBackoffMs = 0L
-        nextAllowedAttemptMillis = 0L
         try {
           val pullResult = applyPullChangesResponse(result.responseBody, now)
+          telemetry.recordPullCall(
+            pulledDocs = pullResult.appliedCount,
+            isFullHistory = (sinceMillisOverride == 0L),
+            nowMillis = now,
+          )
           val msg =
             if (lastSentCount > 0) {
               "Enviados $lastSentCount • Descargados ${pullResult.appliedCount} cambios"
             } else {
               "Descargados ${pullResult.appliedCount} cambios del servidor"
             }
+          val nextCursor =
+            pullResult.serverTimestampMillis?.takeIf { it > 0L }
+              ?: maxOf(settings.lastSyncServerMillis, now)
           dao.upsertSyncSettings(
             settings.copy(
               isDeviceEnrolled = true,
@@ -325,7 +429,10 @@ class SyncManager(
               apiAuthToken = "",
               lastSuccessfulSyncMillis = now,
               lastAttemptMillis = now,
-              lastSyncServerMillis = pullResult.serverTimestampMillis ?: settings.lastSyncServerMillis,
+              lastSyncServerMillis = nextCursor,
+              lastPullSuccessMillis = now,
+              nextAllowedAttemptMillis = 0L,
+              consecutiveFailures = 0,
               lastSyncMessage = msg,
             )
           )
@@ -363,12 +470,21 @@ class SyncManager(
       }
 
       is SyncTransportResult.Failure -> {
+        telemetry.recordPullCall(
+          pulledDocs = 0,
+          isFullHistory = false,
+          nowMillis = now,
+        )
         handleSyncFailure(settings, batch = null, failure = result, now = now, endpointUrl = url)
       }
     }
   }
 
-  private data class BatchApplyOutcome(val syncedCount: Int, val failedCount: Int)
+  private data class BatchApplyOutcome(
+    val syncedCount: Int,
+    val failedCount: Int,
+    val serverTimestampMillis: Long? = null,
+  )
 
   private suspend fun applyBatchSuccessResponse(
     batch: SyncBatchPayload,
@@ -386,6 +502,11 @@ class SyncManager(
       return BatchApplyOutcome(syncedCount = batch.totalItems, failedCount = 0)
     }
 
+    val serverTs =
+      if (parsedData.has("serverTimestampMillis")) {
+        parsedData.optLong("serverTimestampMillis").takeIf { it > 0L }
+      } else null
+
     val failedIds = mutableSetOf<String>()
     val failedArray = parsedData.optJSONArray("failedItems")
     if (failedArray != null) {
@@ -402,7 +523,11 @@ class SyncManager(
         transactionIds = batch.includedTransactionIds,
         syncedAtMillis = now,
       )
-      return BatchApplyOutcome(syncedCount = batch.totalItems, failedCount = 0)
+      return BatchApplyOutcome(
+        syncedCount = batch.totalItems,
+        failedCount = 0,
+        serverTimestampMillis = serverTs,
+      )
     }
 
     // Partial failure: mark only non-failed items as SYNCED
@@ -434,6 +559,7 @@ class SyncManager(
     return BatchApplyOutcome(
       syncedCount = (batch.totalItems - failedIds.size).coerceAtLeast(0),
       failedCount = failedIds.size,
+      serverTimestampMillis = serverTs,
     )
   }
 
@@ -730,28 +856,40 @@ class SyncManager(
     now: Long,
     endpointUrl: String = settings.apiEndpointUrl,
   ): SyncRuntimeStatus {
+    val isQuotaOrServerBackoff =
+      failure.errorCode in setOf("RATE_LIMIT_EXCEEDED", "RESOURCE_EXHAUSTED", "QUOTA_EXCEEDED") ||
+        failure.httpCode == 429 ||
+        (failure.httpCode != null && failure.httpCode >= 500) ||
+        failure.message.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+        failure.message.contains("Quota exceeded", ignoreCase = true)
+
+    val nextFailures =
+      if (isQuotaOrServerBackoff) settings.consecutiveFailures + 1 else settings.consecutiveFailures
+    val backoffMs =
+      if (isQuotaOrServerBackoff) backoffDelayForAttempt(nextFailures) else 0L
+    val nextAllowed =
+      if (isQuotaOrServerBackoff) now + backoffMs else settings.nextAllowedAttemptMillis
+
     val userMessage =
-      when (failure.errorCode) {
-        "TIMESTAMP_EXPIRED" ->
+      when {
+        failure.errorCode == "TIMESTAMP_EXPIRED" ->
           "Desfase de reloj detectado (401). Verifica la fecha/hora automática del teléfono."
-        "REPLAY_DETECTED" ->
+        failure.errorCode == "REPLAY_DETECTED" ->
           "Petición rechazada por anti-replay (401). Intenta sincronizar nuevamente."
-        "INVALID_SIGNATURE" ->
+        failure.errorCode == "INVALID_SIGNATURE" ->
           "Firma criptográfica inválida (401). Verifica la configuración de llave del dispositivo."
-        "DEVICE_REVOKED" ->
+        failure.errorCode == "DEVICE_REVOKED" ->
           "Dispositivo revocado (403). Se detuvo la sincronización automática."
-        "DEVICE_PENDING_APPROVAL" ->
+        failure.errorCode == "DEVICE_PENDING_APPROVAL" ->
           "Dispositivo pendiente de aprobación (403). Aprueba este Device ID desde el administrador web."
-        "ENROLLMENT_TOKEN_EXPIRED" ->
+        failure.errorCode == "ENROLLMENT_TOKEN_EXPIRED" ->
           "El código de vinculación expiró (403). Genera un código nuevo en el administrador web."
-        "INVALID_ENROLLMENT_TOKEN" ->
+        failure.errorCode == "INVALID_ENROLLMENT_TOKEN" ->
           "Código de vinculación inválido (403). Ingresa el código de un solo uso generado en el administrador web."
-        "RATE_LIMIT_EXCEEDED" -> {
-          rateLimitBackoffMs =
-            if (rateLimitBackoffMs == 0L) 15_000L else (rateLimitBackoffMs * 2).coerceAtMost(300_000L)
-          nextAllowedAttemptMillis = now + rateLimitBackoffMs
-          "Límite de peticiones excedido (429). Reintento en ${rateLimitBackoffMs / 1000L}s."
-        }
+        failure.errorCode == "RATE_LIMIT_EXCEEDED" || failure.httpCode == 429 ->
+          "Límite de peticiones excedido (429). Reintento en ${backoffMs / 1000L}s."
+        isQuotaOrServerBackoff ->
+          "Servidor ocupado o cuota excedida (${failure.httpCode ?: "5xx"}). Reintento en ${backoffMs / 1000L}s."
         else -> failure.message
       }
 
@@ -783,9 +921,25 @@ class SyncManager(
         isDeviceRevoked = settings.isDeviceRevoked || isRevoked,
         autoSyncOnWifi = if (isRevoked) false else settings.autoSyncOnWifi,
         lastAttemptMillis = now,
+        nextAllowedAttemptMillis = if (isRevoked) 0L else nextAllowed,
+        consecutiveFailures = if (isRevoked) 0 else nextFailures,
         lastSyncMessage = "$userMessage\n---\n$diag",
       )
     )
+
+    val isPermanentAuthOrClientError =
+      failure.httpCode in setOf(400, 401, 403, 404, 422) ||
+        failure.errorCode in
+          setOf(
+            "DEVICE_REVOKED",
+            "DEVICE_PENDING_APPROVAL",
+            "ENROLLMENT_TOKEN_EXPIRED",
+            "INVALID_ENROLLMENT_TOKEN",
+            "INVALID_SIGNATURE",
+            "TIMESTAMP_EXPIRED",
+          )
+    // Only transient network failures (httpCode == null) should trigger WorkManager Result.retry()
+    val isRetryable = !isPermanentAuthOrClientError && !isQuotaOrServerBackoff
 
     val phase = if (isRevoked) SyncPhase.REVOKED else SyncPhase.ERROR
     return SyncRuntimeStatus(
@@ -793,6 +947,8 @@ class SyncManager(
       message = userMessage,
       lastSentCount = 0,
       diagnosticReport = diag,
+      isRetryableFailure = isRetryable,
+      isBackoffActive = isQuotaOrServerBackoff,
     ).also { _runtimeStatus.value = it }
   }
 
@@ -867,6 +1023,7 @@ class SyncManager(
         includeTransactions = includeTransactions,
       )
     val auth = authContextFrom(settings)
+    telemetry.recordPdfCall()
     var result =
       transport.getBinary(
         endpointUrl = url,
@@ -874,6 +1031,7 @@ class SyncManager(
         authContext = auth,
       )
     if (result is BinaryDownloadResult.Failure && result.errorCode == "REPLAY_DETECTED") {
+      telemetry.recordPdfCall()
       result =
         transport.getBinary(
           endpointUrl = url,
@@ -882,5 +1040,35 @@ class SyncManager(
         )
     }
     return result
+  }
+
+  companion object {
+    const val PUSH_DEBOUNCE_MS = 15_000L
+    const val PULL_COOLDOWN_MS = 60L * 60L * 1000L
+    const val MANUAL_PULL_COOLDOWN_MS = 60L * 1000L
+    const val FULL_HISTORY_COOLDOWN_MS = 5L * 60L * 1000L
+
+    fun backoffDelayForAttempt(consecutiveFailures: Int): Long =
+      when {
+        consecutiveFailures <= 1 -> 30_000L
+        consecutiveFailures == 2 -> 120_000L
+        else -> 600_000L
+      }
+
+    private val sharedMutex = Mutex()
+    @Volatile private var sharedInstance: SyncManager? = null
+
+    fun shared(context: android.content.Context): SyncManager {
+      return sharedInstance
+        ?: synchronized(this) {
+          sharedInstance
+            ?: SyncManager(
+              dao = com.example.data.local.AppDatabase.getInstance(context.applicationContext).financeDao(),
+              transport = OkHttpSyncTransport(),
+              telemetry = SharedPrefsSyncTelemetryStore.getInstance(context.applicationContext),
+              mutex = sharedMutex,
+            ).also { sharedInstance = it }
+        }
+    }
   }
 }
