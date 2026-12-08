@@ -455,4 +455,31 @@ class SyncQuotaOptimizationTest {
     assertEquals(1, getCalls)
     assertTrue(second.message.contains("Espera"))
   }
+
+  @Test
+  fun pushDebounceIsFiveMinutes_andBackgroundSchedulerEnqueuesUniqueWifiWork() {
+    assertEquals(300_000L, SyncManager.PUSH_DEBOUNCE_MS)
+
+    if (!androidx.work.WorkManager.isInitialized()) {
+      androidx.work.WorkManager.initialize(
+        context,
+        androidx.work.Configuration.Builder()
+          .setMinimumLoggingLevel(android.util.Log.DEBUG)
+          .build(),
+      )
+    }
+    val wm = androidx.work.WorkManager.getInstance(context)
+    com.example.data.sync.WifiSyncScheduler.cancelAll(context)
+    com.example.data.sync.WifiSyncScheduler.scheduleImmediateOnWifi(context)
+
+    val infos = wm.getWorkInfosForUniqueWork(com.example.data.sync.WifiSyncScheduler.UNIQUE_ONETIME_WORK).get()
+    assertEquals(1, infos.size)
+    val info = infos.first()
+    assertTrue(
+      info.state == androidx.work.WorkInfo.State.ENQUEUED ||
+        info.state == androidx.work.WorkInfo.State.RUNNING ||
+        info.state == androidx.work.WorkInfo.State.SUCCEEDED
+    )
+    com.example.data.sync.WifiSyncScheduler.cancelAll(context)
+  }
 }

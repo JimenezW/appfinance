@@ -71,7 +71,7 @@ class WifiSyncWorker(
 }
 
 object WifiSyncScheduler {
-  private const val UNIQUE_ONETIME_WORK = "mis_finanzas_wifi_sync_once"
+  const val UNIQUE_ONETIME_WORK = "mis_finanzas_wifi_sync_once"
   private const val UNIQUE_PERIODIC_WORK = "mis_finanzas_wifi_sync_periodic"
   const val KEY_PULL_AFTER_PUSH = "pull_after_push"
 
