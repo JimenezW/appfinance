@@ -721,6 +721,8 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
   private var lastAutoPushAttemptKey: String? = null
   private var lastAutoPullSessionEpoch = -1
   private var debouncedPushJob: Job? = null
+  private val foregroundResumeTick = MutableStateFlow(0)
+  @Volatile private var latestTriggerState: AutoSyncTriggerState? = null
 
   private val catalogFlows =
     combine(
@@ -866,7 +868,8 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
           repository.syncSettings,
           repository.pendingSyncQueue,
           repository.transactions,
-        ) { wifi, settings, pendingQueue, txs ->
+          foregroundResumeTick,
+        ) { wifi, settings, pendingQueue, txs, resumeTick ->
           val effectiveSettings = settings ?: SyncSettingsEntity()
           val queuedTxIds =
             pendingQueue
@@ -885,10 +888,12 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             isDeviceEnrolled = effectiveSettings.isDeviceEnrolled,
             pendingCount = pendingCount,
             maxQueueId = maxQueueId,
+            resumeTick = resumeTick,
           )
         }
         .distinctUntilChanged()
         .collect { trigger ->
+          latestTriggerState = trigger
           val justConnectedWifi = trigger.isWifiConnected && !wasWifiConnected
           if (justConnectedWifi) {
             wifiSessionEpoch++
@@ -923,10 +928,10 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             return@collect
           }
 
-          // 1. Debounced foreground Push (15s) to batch bursts of captures/edits into 1 POST /batch
+          // 1. Debounced foreground Push (5 min inactivity) to batch captures/edits into 1 POST /batch
           if (trigger.pendingCount > 0) {
             val attemptKey =
-              "${wifiSessionEpoch}_${trigger.maxQueueId}_${trigger.pendingCount}_${trigger.apiEndpointUrl}"
+              "${wifiSessionEpoch}_${trigger.resumeTick}_${trigger.maxQueueId}_${trigger.pendingCount}_${trigger.apiEndpointUrl}"
             if (attemptKey != lastAutoPushAttemptKey) {
               lastAutoPushAttemptKey = attemptKey
               debouncedPushJob?.cancel()
@@ -986,8 +991,29 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
-  override fun onCleared() {
+  fun onAppForegrounded() {
+    if (latestTriggerState?.pendingCount?.let { it > 0 } == true) {
+      foregroundResumeTick.update { it + 1 }
+    }
+  }
+
+  fun onAppBackgrounded() {
     debouncedPushJob?.cancel()
+    debouncedPushJob = null
+    lastAutoPushAttemptKey = null
+    val trigger = latestTriggerState ?: return
+    if (
+      !trigger.isDeviceRevoked &&
+        trigger.autoSyncOnWifi &&
+        trigger.apiEndpointUrl.isNotBlank() &&
+        trigger.pendingCount > 0
+    ) {
+      com.example.data.sync.WifiSyncScheduler.scheduleImmediateOnWifi(getApplication())
+    }
+  }
+
+  override fun onCleared() {
+    onAppBackgrounded()
     connectivityMonitor.stop()
     super.onCleared()
   }
@@ -2084,4 +2110,5 @@ private data class AutoSyncTriggerState(
   val isDeviceEnrolled: Boolean,
   val pendingCount: Int,
   val maxQueueId: Long,
+  val resumeTick: Int = 0,
 )

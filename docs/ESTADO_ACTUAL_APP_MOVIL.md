@@ -21,7 +21,7 @@ Respecto al corte anterior (`v1.1`, `versionCode = 2`), **todos los pendientes a
 | **Presupuestos** | Solo tope mensual simple por categoría | Motor completo **`BudgetEngine`**: herencia por periodo, rollover con tope, sub-límites, umbrales, metas globales, clonado, sugerencias y preview en vivo en Captura |
 | **Reglas de dominio** | Transferencia básica | **`WithdrawalTransferRule`**: `Retiro` (Débito → Efectivo) sin inflar ingresos/gastos y enrutamiento automático de `Vales` |
 | **Seguridad y Auth** | `Bearer` genérico sin firma, `allowBackup=true` | **ECDSA P-256 en `AndroidKeyStore`**, firma canónica OkHttp, **TOFU** con código de un solo uso, **Biometría/PIN**, `allowBackup="false"` y HTTPS estricto |
-| **Sincronización y Cuota** | Solo Push unidireccional en foreground | **Bidireccional (Push + Pull `/changes?since=`)**, `WifiSyncWorker` (12h), **debounce 15s**, **cooldown Pull 60 min**, **backoff persistido `429`/`5xx`** y telemetría diaria local |
+| **Sincronización y Cuota** | Solo Push unidireccional en foreground | **Bidireccional (Push + Pull `/changes?since=`)**, `WifiSyncWorker` (12h), **debounce 5 min** (o `WorkManager` al salir), **cooldown Pull 60 min**, **backoff persistido `429`/`5xx`** y telemetría diaria local |
 | **Notificaciones** | Sin notificaciones en segundo plano | **`FinanceAlertsWorker`** periódico cada 6h (offline) + alertas tras `pull` con deep-links |
 | **Control y CI/CD** | Git local sin remoto (3 suites de test) | GitHub (`JimenezW/appfinance`), **GitHub Actions (`Android CI`)**, **9 suites de pruebas** y artefacto APK debug |
 
@@ -77,7 +77,7 @@ Respecto al corte anterior (`v1.1`, `versionCode = 2`), **todos los pendientes a
 - **Seguridad y enrolamiento de dispositivo:** Muestra `Device ID` (UUIDv4), estado (`Pendiente` / `Vinculado (ECDSA P-256)` / `REVOCADO`), campo de código de vinculación de un solo uso (oculto automáticamente tras vincular) y etiqueta del dispositivo. La URL del servidor ya **no** es editable en UI.
 - **Sincronización Wi-Fi optimizada para cuota Firestore (50k lecturas/día):**
   - **Singleton compartido (`SyncManager.shared`):** Un único `Mutex` compartido entre UI y `WifiSyncWorker` evita envíos o pulls duplicados en paralelo.
-  - **Debounce de 15s + transacciones atómicas:** Agrupa capturas y cambios consecutivos en `sync_queue` dentro de `@Transaction` y los envía en 1 solo `POST /api/v1/sync/batch` con JSON compacto.
+  - **Debounce de 5 min + `WorkManager` al salir (`ON_STOP`) + transacciones atómicas:** Agrupa capturas y cambios consecutivos en `sync_queue` dentro de `@Transaction` y los envía en 1 solo `POST /api/v1/sync/batch` con JSON compacto al pasar 5 min de inactividad en foreground o al pasar la app a segundo plano.
   - **Separación Push / Pull:** Los envíos automáticos solo ejecutan Push (`pullAfterPush = false`) y persisten `serverTimestampMillis` devuelto por el backend para evitar efecto eco.
   - **Cooldown de Pull automático (60 min) y Worker periódico (12h):** Limita `GET /api/v1/sync/changes?since=<millis>` en arranques/reconexiones Wi-Fi y protege contra bucles `since=0`.
   - **Backoff exponencial persistido (`30s → 2m → 10m`):** Aplicado ante `429`, `5xx` y `RESOURCE_EXHAUSTED` en `sync_settings`; `WifiSyncWorker` evita reintentos en bucle ante errores `401/403/429/5xx`.

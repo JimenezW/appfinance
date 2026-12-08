@@ -50,7 +50,7 @@ Aplicación móvil Android **offline-first** para gestión de finanzas personale
 ### 6. Administración, Biometría y Sincronización Wi-Fi (`AdminScreen` + `SyncAndExportSection`)
 - CRUD completo offline-first de **Clasificaciones**, **Detalles**, **Cuentas**, **Comercios** y **Reglas Recurrentes**.
 - Bloqueo opcional de la app con **Biometría / PIN del dispositivo** (`BiometricLockHelper`).
-- Sincronización bidireccional automática por Wi-Fi (`POST /api/v1/sync/batch` y `GET /api/v1/sync/changes?since=...`) con cola *outbox* persistente, debounce de **15s** en envío automático, cooldown de **60 min** para pull automático, worker periódico cada **12h**, backoff exponencial persistido (`30s → 2m → 10m`) y telemetría diaria local.
+- Sincronización bidireccional automática por Wi-Fi (`POST /api/v1/sync/batch` y `GET /api/v1/sync/changes?since=...`) con cola *outbox* persistente, debounce de **5 min** en inactividad (o envío garantizado vía `WorkManager` al pasar a segundo plano), cooldown de **60 min** para pull automático, worker periódico cada **12h**, backoff exponencial persistido (`30s → 2m → 10m`) y telemetría diaria local.
 - Exportación manual de respaldos en **JSON** y **CSV**.
 
 ---

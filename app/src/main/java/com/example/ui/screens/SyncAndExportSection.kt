@@ -290,7 +290,7 @@ fun SyncAndExportView(
                   style = MaterialTheme.typography.titleSmall,
                 )
                 Text(
-                  text = "Agrupa cambios (15s) y consulta novedades cada 60 min en Wi-Fi",
+                  text = "Agrupa cambios (5 min o al salir) y consulta novedades cada 60 min en Wi-Fi",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

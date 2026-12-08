@@ -1043,7 +1043,7 @@ class SyncManager(
   }
 
   companion object {
-    const val PUSH_DEBOUNCE_MS = 15_000L
+    const val PUSH_DEBOUNCE_MS = 5L * 60L * 1000L
     const val PULL_COOLDOWN_MS = 60L * 60L * 1000L
     const val MANUAL_PULL_COOLDOWN_MS = 60L * 1000L
     const val FULL_HISTORY_COOLDOWN_MS = 5L * 60L * 1000L
