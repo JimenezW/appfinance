@@ -460,6 +460,14 @@ class SyncQuotaOptimizationTest {
   fun pushDebounceIsFiveMinutes_andBackgroundSchedulerEnqueuesUniqueWifiWork() {
     assertEquals(300_000L, SyncManager.PUSH_DEBOUNCE_MS)
 
+    if (!androidx.work.WorkManager.isInitialized()) {
+      androidx.work.WorkManager.initialize(
+        context,
+        androidx.work.Configuration.Builder()
+          .setMinimumLoggingLevel(android.util.Log.DEBUG)
+          .build(),
+      )
+    }
     val wm = androidx.work.WorkManager.getInstance(context)
     com.example.data.sync.WifiSyncScheduler.cancelAll(context)
     com.example.data.sync.WifiSyncScheduler.scheduleImmediateOnWifi(context)
