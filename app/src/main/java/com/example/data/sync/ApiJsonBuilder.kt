@@ -312,6 +312,7 @@ object ApiJsonBuilder {
     accountsById: Map<String, AccountEntity>,
     deviceId: String = "",
     nowMillis: Long = System.currentTimeMillis(),
+    prettyPrint: Boolean = false,
   ): SyncBatchPayload {
     val txUpsertsArray = JSONArray()
     val txDeletesArray = JSONArray()
@@ -579,7 +580,7 @@ object ApiJsonBuilder {
     }
 
     return SyncBatchPayload(
-      jsonString = root.toString(2),
+      jsonString = if (prettyPrint) root.toString(2) else root.toString(),
       includedQueueIds = includedQueueIds,
       includedTransactionIds = includedTxIds.toList(),
       totalItems = totalItems,

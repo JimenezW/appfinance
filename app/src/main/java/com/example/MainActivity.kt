@@ -232,6 +232,25 @@ fun MisFinanzasApp(
     }
   }
 
+  val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+  androidx.compose.runtime.DisposableEffect(lifecycleOwner, viewModel) {
+    val observer =
+      androidx.lifecycle.LifecycleEventObserver { _, event ->
+        when (event) {
+          androidx.lifecycle.Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
+          androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+            val activity = context as? android.app.Activity
+            if (activity?.isChangingConfigurations != true) {
+              viewModel.onAppBackgrounded()
+            }
+          }
+          else -> Unit
+        }
+      }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
   LaunchedEffect(Unit) {
     viewModel.snackbarMessages.collect { message ->
       snackbarHostState.showSnackbar(message)

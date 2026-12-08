@@ -502,7 +502,12 @@ class SyncAndExportTest {
 
   @Test
   fun financialStatementPdfDownload_buildsContractUrlAndRetriesOnReplay() = runTest {
-    val baseUrl = SyncSettingsEntity.DEFAULT_API_BASE_URL.trimEnd('/')
+    val baseUrl =
+      SyncSettingsEntity.DEFAULT_API_BASE_URL.trimEnd('/').ifBlank { "https://api.example.com" }
+    val currentSettings = db.financeDao().getSyncSettingsOnce()
+    if (currentSettings != null && currentSettings.apiEndpointUrl.isBlank()) {
+      repository.saveSyncSettings(currentSettings.copy(apiEndpointUrl = baseUrl))
+    }
     val expectedUrl =
       com.example.data.sync.SyncUrlHelper.financialReportPdfUrl(
         rawUrl = "$baseUrl/api/v1",

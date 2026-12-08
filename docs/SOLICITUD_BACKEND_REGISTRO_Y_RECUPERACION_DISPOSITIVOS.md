@@ -1,6 +1,6 @@
 # Solicitud al Backend (`backFinanceApp`): Registro de Dispositivos y Restauración ante Cambio o Pérdida
 
-> **Referencia Swagger revisada:** `https://backfinanceapp-dev.onrender.com/docswg/` (`backFinanceApp API 1.0.0`, OpenAPI `3.1.0`)  
+> **Referencia Swagger revisada:** `https://<tu-servidor-backend>/docswg/` (`backFinanceApp API 1.0.0`, OpenAPI `3.1.0`)  
 > **Objetivo:** Definir el API y el modelo de datos necesarios para registrar explícitamente la información del dispositivo móvil en la base de datos y permitir la **restauración de información** cuando el usuario cambie o pierda su teléfono.
 
 ---

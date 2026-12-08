@@ -100,6 +100,7 @@ fun SyncAndExportView(
     mutableStateOf(state.syncSettings.deviceLabel)
   }
   var confirmReset by remember { mutableStateOf(false) }
+  var confirmFullHistory by remember { mutableStateOf(false) }
   var jsonPreviewTitle by remember { mutableStateOf<String?>(null) }
   var jsonPreviewContent by remember { mutableStateOf("") }
 
@@ -268,6 +269,16 @@ fun SyncAndExportView(
               )
             }
 
+            val telemetry = state.syncDailyTelemetry
+            Text(
+              text =
+                "Consumo API hoy: ${telemetry.batchCallsToday} lotes • ${telemetry.pullCallsToday} pulls • ${telemetry.pdfCallsToday} PDF (${telemetry.pulledDocsToday} docs)",
+              style = MaterialTheme.typography.labelSmall,
+              fontFamily = MonoFontFamily,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.testTag("sync_daily_telemetry_text"),
+            )
+
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.SpaceBetween,
@@ -279,7 +290,7 @@ fun SyncAndExportView(
                   style = MaterialTheme.typography.titleSmall,
                 )
                 Text(
-                  text = "Envía los registros pendientes al detectar red Wi-Fi",
+                  text = "Agrupa cambios (5 min o al salir) y consulta novedades cada 60 min en Wi-Fi",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -338,7 +349,7 @@ fun SyncAndExportView(
             }
 
             OutlinedButton(
-              onClick = onTriggerFullHistorySync,
+              onClick = { confirmFullHistory = true },
               enabled = !isSyncing,
               modifier = Modifier.fillMaxWidth().height(44.dp).testTag("full_history_sync_btn"),
               shape = RoundedCornerShape(12.dp),
@@ -641,6 +652,32 @@ fun SyncAndExportView(
       jsonContent = jsonPreviewContent,
       onDismiss = { jsonPreviewTitle = null },
       onNotify = onNotify,
+    )
+  }
+
+  if (confirmFullHistory) {
+    AlertDialog(
+      onDismissRequest = { confirmFullHistory = false },
+      title = { Text("Descargar histórico completo") },
+      text = {
+        Text(
+          "Esta acción consultará todos los registros del servidor desde el inicio (since=0), lo que consume más lecturas de la cuota diaria. Úsala solo si instalaste la app en un dispositivo nuevo o necesitas reconstruir el historial."
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            confirmFullHistory = false
+            onTriggerFullHistorySync()
+          },
+          modifier = Modifier.testTag("confirm_full_history_btn"),
+        ) {
+          Text("Descargar todo")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { confirmFullHistory = false }) { Text("Cancelar") }
+      },
     )
   }
 

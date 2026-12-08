@@ -22,7 +22,8 @@ import com.example.data.repository.FinanceRepository
 import com.example.data.sync.BankStatementParserInfo
 import com.example.data.sync.BankStatementRecord
 import com.example.data.sync.ConnectivityMonitor
-import com.example.data.sync.OkHttpSyncTransport
+import com.example.data.sync.SharedPrefsSyncTelemetryStore
+import com.example.data.sync.SyncDailyTelemetry
 import com.example.data.sync.SyncManager
 import com.example.data.sync.SyncPhase
 import com.example.data.sync.SyncRuntimeStatus
@@ -30,7 +31,10 @@ import com.example.data.sync.WifiConnectivityObserver
 import com.example.data.sync.WifiConnectivityState
 import com.example.domain.FiscalPeriod
 import com.example.domain.FiscalPeriodCalculator
+import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -152,6 +156,7 @@ data class FinanceUiState(
   val pendingSyncQueue: List<SyncQueueItemEntity> = emptyList(),
   val syncQueueHistory: List<SyncQueueItemEntity> = emptyList(),
   val syncRuntimeStatus: SyncRuntimeStatus = SyncRuntimeStatus(),
+  val syncDailyTelemetry: SyncDailyTelemetry = SyncDailyTelemetry(),
 ) {
   val pendingSyncCount: Int
     get() {
@@ -704,7 +709,8 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
   private val dao = AppDatabase.getInstance(application).financeDao()
   private val repository = FinanceRepository(dao)
   private val connectivityMonitor: ConnectivityMonitor = WifiConnectivityObserver(application)
-  private val syncManager = SyncManager(dao = dao, transport = OkHttpSyncTransport())
+  private val syncTelemetry = SharedPrefsSyncTelemetryStore.getInstance(application)
+  private val syncManager = SyncManager.shared(application)
 
   private val currentTab = MutableStateFlow(MainTab.CAPTURAR)
   private val adminSubSection = MutableStateFlow(AdminSubSection.HUB)
@@ -726,7 +732,11 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
 
   private var wasWifiConnected = false
   private var wifiSessionEpoch = 0
-  private var lastAutoSyncAttemptKey: String? = null
+  private var lastAutoPushAttemptKey: String? = null
+  private var lastAutoPullSessionEpoch = -1
+  private var debouncedPushJob: Job? = null
+  private val foregroundResumeTick = MutableStateFlow(0)
+  @Volatile private var latestTriggerState: AutoSyncTriggerState? = null
 
   private val catalogFlows =
     combine(
@@ -787,14 +797,17 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
       repository.syncSettings,
       repository.pendingSyncQueue,
       repository.allSyncQueue,
-      syncManager.runtimeStatus,
-    ) { wifi, settings, pendingQueue, queueHistory, runtime ->
+      combine(syncManager.runtimeStatus, syncTelemetry.telemetryState) { runtime, telemetry ->
+        runtime to telemetry
+      },
+    ) { wifi, settings, pendingQueue, queueHistory, runtimeAndTelemetry ->
       SyncSnapshot(
         wifiState = wifi,
         settings = settings ?: SyncSettingsEntity(),
         pendingQueue = pendingQueue,
         queueHistory = queueHistory,
-        runtimeStatus = runtime,
+        runtimeStatus = runtimeAndTelemetry.first,
+        dailyTelemetry = runtimeAndTelemetry.second,
       )
     }
 
@@ -828,6 +841,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
           pendingSyncQueue = sync.pendingQueue,
           syncQueueHistory = sync.queueHistory,
           syncRuntimeStatus = sync.runtimeStatus,
+          syncDailyTelemetry = sync.dailyTelemetry,
         )
       }
       .stateIn(
@@ -868,7 +882,8 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
           repository.syncSettings,
           repository.pendingSyncQueue,
           repository.transactions,
-        ) { wifi, settings, pendingQueue, txs ->
+          foregroundResumeTick,
+        ) { wifi, settings, pendingQueue, txs, resumeTick ->
           val effectiveSettings = settings ?: SyncSettingsEntity()
           val queuedTxIds =
             pendingQueue
@@ -883,19 +898,23 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             isWifiConnected = wifi.isWifiConnected,
             autoSyncOnWifi = effectiveSettings.autoSyncOnWifi,
             apiEndpointUrl = effectiveSettings.apiEndpointUrl,
+            isDeviceRevoked = effectiveSettings.isDeviceRevoked,
+            isDeviceEnrolled = effectiveSettings.isDeviceEnrolled,
             pendingCount = pendingCount,
             maxQueueId = maxQueueId,
+            resumeTick = resumeTick,
           )
         }
         .distinctUntilChanged()
         .collect { trigger ->
+          latestTriggerState = trigger
           val justConnectedWifi = trigger.isWifiConnected && !wasWifiConnected
           if (justConnectedWifi) {
             wifiSessionEpoch++
           }
           wasWifiConnected = trigger.isWifiConnected
 
-          val revoked = uiState.value.syncSettings.isDeviceRevoked
+          val revoked = trigger.isDeviceRevoked
           syncManager.refreshIdleStatus(
             isWifiConnected = trigger.isWifiConnected,
             pendingCount = trigger.pendingCount,
@@ -905,40 +924,78 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
 
           val appCtx = getApplication<Application>()
           if (revoked || !trigger.autoSyncOnWifi || trigger.apiEndpointUrl.isBlank()) {
+            debouncedPushJob?.cancel()
+            debouncedPushJob = null
             com.example.data.sync.WifiSyncScheduler.cancelAll(appCtx)
-          } else {
-            com.example.data.sync.WifiSyncScheduler.schedulePeriodicOnWifi(appCtx)
-            if (trigger.pendingCount > 0) {
-              com.example.data.sync.WifiSyncScheduler.scheduleImmediateOnWifi(appCtx)
-            }
+            return@collect
           }
 
-          if (
-            !revoked &&
-              trigger.isWifiConnected &&
-              trigger.autoSyncOnWifi &&
-              (trigger.pendingCount > 0 || justConnectedWifi) &&
-              trigger.apiEndpointUrl.isNotBlank()
-          ) {
+          com.example.data.sync.WifiSyncScheduler.schedulePeriodicOnWifi(appCtx)
+
+          if (!trigger.isWifiConnected) {
+            debouncedPushJob?.cancel()
+            debouncedPushJob = null
+            if (trigger.pendingCount > 0) {
+              // Schedule background push-only worker for when Wi-Fi becomes available
+              com.example.data.sync.WifiSyncScheduler.scheduleImmediateOnWifi(appCtx)
+            }
+            return@collect
+          }
+
+          // 1. Debounced foreground Push (5 min inactivity) to batch captures/edits into 1 POST /batch
+          if (trigger.pendingCount > 0) {
             val attemptKey =
-              "${wifiSessionEpoch}_${trigger.maxQueueId}_${trigger.pendingCount}_${trigger.apiEndpointUrl}"
-            if (attemptKey != lastAutoSyncAttemptKey) {
-              lastAutoSyncAttemptKey = attemptKey
+              "${wifiSessionEpoch}_${trigger.resumeTick}_${trigger.maxQueueId}_${trigger.pendingCount}_${trigger.apiEndpointUrl}"
+            if (attemptKey != lastAutoPushAttemptKey) {
+              lastAutoPushAttemptKey = attemptKey
+              debouncedPushJob?.cancel()
+              debouncedPushJob =
+                viewModelScope.launch {
+                  delay(SyncManager.PUSH_DEBOUNCE_MS)
+                  val result =
+                    syncManager.syncPendingIfReady(
+                      isWifiConnected = true,
+                      pullAfterPush = false,
+                      respectBackoff = true,
+                      respectPullCooldown = true,
+                    )
+                  if (result.phase == SyncPhase.SYNCED && result.lastSentCount > 0) {
+                    val summary = "Sincronización Wi-Fi automática: ${result.lastSentCount} enviados"
+                    _snackbarMessages.tryEmit(summary)
+                    com.example.data.notifications.AppNotificationHelper.notifyWifiSyncCompleted(
+                      context = appCtx,
+                      sentCount = result.lastSentCount,
+                      pulledCount = 0,
+                    )
+                  }
+                }
+            }
+          } else {
+            debouncedPushJob?.cancel()
+            debouncedPushJob = null
+          }
+
+          // 2. Cooldown-guarded Pull (60 min) on Wi-Fi connect / cold launch (never loops since=0)
+          if (
+            justConnectedWifi &&
+              trigger.isDeviceEnrolled &&
+              wifiSessionEpoch != lastAutoPullSessionEpoch
+          ) {
+            lastAutoPullSessionEpoch = wifiSessionEpoch
+            viewModelScope.launch {
               val result =
-                syncManager.syncPendingIfReady(
+                syncManager.pullRemoteChanges(
                   isWifiConnected = true,
-                  pullAfterPush = true,
+                  respectBackoff = true,
+                  respectPullCooldown = true,
                 )
-              if (
-                result.phase == SyncPhase.SYNCED &&
-                  (result.lastSentCount > 0 || result.lastPulledCount > 0)
-              ) {
+              if (result.phase == SyncPhase.SYNCED && result.lastPulledCount > 0) {
                 val summary =
-                  "Sincronización Wi-Fi automática: ${result.lastSentCount} enviados • ${result.lastPulledCount} descargados"
+                  "Sincronización Wi-Fi automática: ${result.lastPulledCount} descargados"
                 _snackbarMessages.tryEmit(summary)
                 com.example.data.notifications.AppNotificationHelper.notifyWifiSyncCompleted(
                   context = appCtx,
-                  sentCount = result.lastSentCount,
+                  sentCount = 0,
                   pulledCount = result.lastPulledCount,
                 )
               }
@@ -948,7 +1005,29 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
+  fun onAppForegrounded() {
+    if (latestTriggerState?.pendingCount?.let { it > 0 } == true) {
+      foregroundResumeTick.update { it + 1 }
+    }
+  }
+
+  fun onAppBackgrounded() {
+    debouncedPushJob?.cancel()
+    debouncedPushJob = null
+    lastAutoPushAttemptKey = null
+    val trigger = latestTriggerState ?: return
+    if (
+      !trigger.isDeviceRevoked &&
+        trigger.autoSyncOnWifi &&
+        trigger.apiEndpointUrl.isNotBlank() &&
+        trigger.pendingCount > 0
+    ) {
+      com.example.data.sync.WifiSyncScheduler.scheduleImmediateOnWifi(getApplication())
+    }
+  }
+
   override fun onCleared() {
+    onAppBackgrounded()
     connectivityMonitor.stop()
     super.onCleared()
   }
@@ -1227,10 +1306,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
       ) ?: return
 
     viewModelScope.launch {
-      if (merchant != null) {
-        repository.ensureMerchantExists(merchant)
-      }
-      repository.recordTransaction(tx)
+      repository.recordTransaction(tx, ensureMerchantName = merchant)
       checkAndNotifyBudgetAlerts(state, tx)
       val formatted = FiscalPeriodCalculator.formatMxn(amountCents)
       val message =
@@ -1269,10 +1345,12 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
       ) ?: return
 
     viewModelScope.launch {
-      if (merchant != null) {
-        repository.ensureMerchantExists(merchant)
-      }
-      repository.confirmScheduledRule(pending.rule, tx, pending.targetFiscalPeriod.key)
+      repository.confirmScheduledRule(
+        rule = pending.rule,
+        tx = tx,
+        confirmedPeriodKey = pending.targetFiscalPeriod.key,
+        ensureMerchantName = merchant,
+      )
       checkAndNotifyBudgetAlerts(state, tx)
       _snackbarMessages.tryEmit(
         "Confirmado: ${pending.rule.title} (${FiscalPeriodCalculator.formatMxn(amount)})"
@@ -1313,10 +1391,12 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
       ) ?: return
 
     viewModelScope.launch {
-      if (merchant != null) {
-        repository.ensureMerchantExists(merchant)
-      }
-      repository.confirmScheduledRule(rule, tx, targetPeriod.key)
+      repository.confirmScheduledRule(
+        rule = rule,
+        tx = tx,
+        confirmedPeriodKey = targetPeriod.key,
+        ensureMerchantName = merchant,
+      )
       checkAndNotifyBudgetAlerts(state, tx)
       _snackbarMessages.tryEmit(
         "Confirmado: ${rule.title} (${FiscalPeriodCalculator.formatMxn(amount)})"
@@ -1386,30 +1466,46 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     onSavedUri: ((android.net.Uri) -> Unit)? = null,
   ) {
     if (_isDownloadingStatement.value) return
-    val period = uiState.value.selectedPeriod
+    val state = uiState.value
+    val period = state.selectedPeriod
+    val isClosedPeriod = state.isSelectedPeriodReadOnly
     viewModelScope.launch {
       _isDownloadingStatement.value = true
       try {
+        val cacheDir = File(getApplication<Application>().cacheDir, "statements")
+        val cachedFile = File(cacheDir, "statement_${period.key}.pdf")
+        if (isClosedPeriod && cachedFile.exists() && cachedFile.length() > 0L) {
+          val cachedBytes = runCatching { cachedFile.readBytes() }.getOrNull()
+          if (cachedBytes != null && cachedBytes.isNotEmpty()) {
+            val cachedName = "MisFinanzas_EstadoCuenta_${period.key}.pdf"
+            deliverStatementPdfBytes(
+              fileName = cachedName,
+              bytes = cachedBytes,
+              pages = null,
+              fromCache = true,
+              onFallbackCreateDocument = onFallbackCreateDocument,
+              onSavedUri = onSavedUri,
+            )
+            return@launch
+          }
+        }
+
         when (val result = syncManager.downloadFinancialStatementPdf(periodKey = period.key)) {
           is com.example.data.sync.BinaryDownloadResult.Success -> {
-            val pagesSuffix = result.pages?.let { " ($it págs.)" } ?: ""
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-              val savedUri = savePdfToDownloads(result.fileName, result.bytes)
-              if (savedUri != null) {
-                _snackbarMessages.tryEmit(
-                  "Estado de cuenta guardado en Descargas: ${result.fileName}$pagesSuffix"
-                )
-                onSavedUri?.invoke(savedUri)
-              } else if (onFallbackCreateDocument != null) {
-                onFallbackCreateDocument(result.fileName, result.bytes)
-              } else {
-                _snackbarMessages.tryEmit("No se pudo guardar el PDF en Descargas")
+            if (isClosedPeriod) {
+              runCatching {
+                cacheDir.mkdirs()
+                cachedFile.writeBytes(result.bytes)
               }
-            } else if (onFallbackCreateDocument != null) {
-              onFallbackCreateDocument(result.fileName, result.bytes)
-            } else {
-              _snackbarMessages.tryEmit("No se pudo iniciar el guardado del PDF")
             }
+            deliverStatementPdfBytes(
+              fileName = result.fileName,
+              bytes = result.bytes,
+              pages = result.pages,
+              fromCache = false,
+              onFallbackCreateDocument = onFallbackCreateDocument,
+              onSavedUri = onSavedUri,
+            )
           }
           is com.example.data.sync.BinaryDownloadResult.Failure -> {
             _snackbarMessages.tryEmit(
@@ -1420,6 +1516,35 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
       } finally {
         _isDownloadingStatement.value = false
       }
+    }
+  }
+
+  private fun deliverStatementPdfBytes(
+    fileName: String,
+    bytes: ByteArray,
+    pages: Int?,
+    fromCache: Boolean,
+    onFallbackCreateDocument: ((fileName: String, bytes: ByteArray) -> Unit)?,
+    onSavedUri: ((android.net.Uri) -> Unit)?,
+  ) {
+    val pagesSuffix = pages?.let { " ($it págs.)" } ?: ""
+    val cacheSuffix = if (fromCache) " • desde caché local" else ""
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+      val savedUri = savePdfToDownloads(fileName, bytes)
+      if (savedUri != null) {
+        _snackbarMessages.tryEmit(
+          "Estado de cuenta guardado en Descargas: $fileName$pagesSuffix$cacheSuffix"
+        )
+        onSavedUri?.invoke(savedUri)
+      } else if (onFallbackCreateDocument != null) {
+        onFallbackCreateDocument(fileName, bytes)
+      } else {
+        _snackbarMessages.tryEmit("No se pudo guardar el PDF en Descargas")
+      }
+    } else if (onFallbackCreateDocument != null) {
+      onFallbackCreateDocument(fileName, bytes)
+    } else {
+      _snackbarMessages.tryEmit("No se pudo iniciar el guardado del PDF")
     }
   }
 
@@ -1737,6 +1862,8 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
 
   fun triggerManualWifiSync() {
     connectivityMonitor.refreshNow()
+    debouncedPushJob?.cancel()
+    debouncedPushJob = null
     viewModelScope.launch {
       val wifiConnected = connectivityMonitor.connectivityState.value.isWifiConnected
       val status =
@@ -1764,7 +1891,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
 
   fun loadSyncBatchPreviewJson(onLoaded: (String) -> Unit) {
     viewModelScope.launch {
-      val payload = syncManager.previewPendingBatchPayload()
+      val payload = syncManager.previewPendingBatchPayload(prettyPrint = true)
       onLoaded(payload.jsonString)
     }
   }
@@ -1944,10 +2071,17 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
 
   fun loadBankStatementsData(fiscalPeriodKey: String? = null) {
     viewModelScope.launch {
+      val cachedParsers = _bankStatementsState.value.parsers
       _bankStatementsState.update {
-        it.copy(isLoadingParsers = true, isLoadingHistory = true, lastErrorMessage = null)
+        it.copy(
+          isLoadingParsers = cachedParsers.isEmpty(),
+          isLoadingHistory = true,
+          lastErrorMessage = null,
+        )
       }
-      val parsersResult = syncManager.fetchBankStatementParsers()
+      val parsersResult =
+        if (cachedParsers.isNotEmpty()) Result.success(cachedParsers)
+        else syncManager.fetchBankStatementParsers()
       val recordsResult = syncManager.fetchBankStatements(fiscalPeriodKey)
       _bankStatementsState.update { prev ->
         val err =
@@ -2076,12 +2210,16 @@ private data class SyncSnapshot(
   val pendingQueue: List<SyncQueueItemEntity>,
   val queueHistory: List<SyncQueueItemEntity>,
   val runtimeStatus: SyncRuntimeStatus,
+  val dailyTelemetry: SyncDailyTelemetry,
 )
 
 private data class AutoSyncTriggerState(
   val isWifiConnected: Boolean,
   val autoSyncOnWifi: Boolean,
   val apiEndpointUrl: String,
+  val isDeviceRevoked: Boolean,
+  val isDeviceEnrolled: Boolean,
   val pendingCount: Int,
   val maxQueueId: Long,
+  val resumeTick: Int = 0,
 )

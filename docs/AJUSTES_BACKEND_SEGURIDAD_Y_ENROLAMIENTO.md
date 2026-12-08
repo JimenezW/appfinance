@@ -1,7 +1,7 @@
 # Ajustes y Validaciones Requeridas en Backend (`backFinanceApp`)
 
-> **Servidor actual:** `https://backfinanceapp-dev.onrender.com`  
-> **Swagger UI:** `https://backfinanceapp-dev.onrender.com/docswg`  
+> **Servidor objetivo:** `https://<tu-servidor-backend>`  
+> **Swagger UI:** `https://<tu-servidor-backend>/docswg`  
 > **Esquema de seguridad elegido:** **Opción A — Firma ECDSA P-256 por dispositivo + Enrolamiento controlado de un solo uso**.
 
 Este documento detalla todo lo que se debe **validar** y **ajustar** en el backend desplegado en Render para proteger la comunicación con la app móvil *Mis Finanzas* (sin necesidad de login con usuario/contraseña).

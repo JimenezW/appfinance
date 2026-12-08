@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
@@ -15,8 +16,8 @@ import com.example.data.local.AppDatabase
 import java.util.concurrent.TimeUnit
 
 /**
- * Background CoroutineWorker that pushes pending offline records and pulls differential changes
- * automatically whenever the device connects to an unmetered Wi-Fi network, even if the app is closed.
+ * Background CoroutineWorker that pushes pending offline records (and optionally pulls
+ * differential changes on periodic runs) whenever the device connects to an unmetered Wi-Fi network.
  */
 class WifiSyncWorker(
   appContext: Context,
@@ -31,12 +32,15 @@ class WifiSyncWorker(
       return Result.success()
     }
 
-    val syncManager = SyncManager(dao = dao, transport = OkHttpSyncTransport())
+    val pullAfterPush = inputData.getBoolean(WifiSyncScheduler.KEY_PULL_AFTER_PUSH, false)
+    val syncManager = SyncManager.shared(applicationContext)
     val status =
       syncManager.syncPendingIfReady(
         isWifiConnected = true,
         forceAttemptWhenNotWifi = false,
-        pullAfterPush = true,
+        pullAfterPush = pullAfterPush,
+        respectBackoff = true,
+        respectPullCooldown = true,
       )
 
     return when (status.phase) {
@@ -60,15 +64,16 @@ class WifiSyncWorker(
       SyncPhase.WAITING_API_CONFIG,
       SyncPhase.REVOKED -> Result.success()
       SyncPhase.WAITING_WIFI,
-      SyncPhase.SYNCING,
-      SyncPhase.ERROR -> Result.retry()
+      SyncPhase.SYNCING -> Result.retry()
+      SyncPhase.ERROR -> if (status.isRetryableFailure) Result.retry() else Result.success()
     }
   }
 }
 
 object WifiSyncScheduler {
-  private const val UNIQUE_ONETIME_WORK = "mis_finanzas_wifi_sync_once"
+  const val UNIQUE_ONETIME_WORK = "mis_finanzas_wifi_sync_once"
   private const val UNIQUE_PERIODIC_WORK = "mis_finanzas_wifi_sync_periodic"
+  const val KEY_PULL_AFTER_PUSH = "pull_after_push"
 
   private fun wifiConstraints(): Constraints =
     Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()
@@ -78,6 +83,7 @@ object WifiSyncScheduler {
       val request =
         OneTimeWorkRequestBuilder<WifiSyncWorker>()
           .setConstraints(wifiConstraints())
+          .setInputData(Data.Builder().putBoolean(KEY_PULL_AFTER_PUSH, false).build())
           .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
           .build()
       WorkManager.getInstance(context.applicationContext)
@@ -88,12 +94,13 @@ object WifiSyncScheduler {
   fun schedulePeriodicOnWifi(context: Context) {
     runCatching {
       val request =
-        PeriodicWorkRequestBuilder<WifiSyncWorker>(6, TimeUnit.HOURS)
+        PeriodicWorkRequestBuilder<WifiSyncWorker>(12, TimeUnit.HOURS)
           .setConstraints(wifiConstraints())
-          .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+          .setInputData(Data.Builder().putBoolean(KEY_PULL_AFTER_PUSH, true).build())
+          .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 2, TimeUnit.MINUTES)
           .build()
       WorkManager.getInstance(context.applicationContext)
-        .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_WORK, ExistingPeriodicWorkPolicy.KEEP, request)
+        .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
   }
 
