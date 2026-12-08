@@ -161,6 +161,7 @@ fun MisFinanzasApp(
 ) {
   val context = androidx.compose.ui.platform.LocalContext.current
   val state by viewModel.uiState.collectAsStateWithLifecycle()
+  val bankStatementsState by viewModel.bankStatementsState.collectAsStateWithLifecycle()
   val isDownloadingStatement by viewModel.isDownloadingStatement.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
   var minSplashElapsed by remember { mutableStateOf(false) }
@@ -401,6 +402,9 @@ fun MisFinanzasApp(
                       onGenerateJson = viewModel::generateJsonContent,
                       onResetAllData = viewModel::resetAllData,
                       onNotify = viewModel::notifyMessage,
+                      bankStatementsState = bankStatementsState,
+                      onRefreshBankStatements = viewModel::loadBankStatementsData,
+                      onUploadBankStatementPdf = viewModel::uploadBankStatementPdf,
                     )
                 }
               }

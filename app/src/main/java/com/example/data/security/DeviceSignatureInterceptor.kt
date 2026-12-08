@@ -35,14 +35,21 @@ class DeviceSignatureInterceptor(
       return chain.proceed(original)
     }
 
-    val rawBodyBytes =
-      original.body?.let { body ->
-        val buffer = Buffer()
-        body.writeTo(buffer)
-        buffer.readByteArray()
-      } ?: ByteArray(0)
-
-    val bodySha256 = CanonicalRequestSigner.sha256Hex(rawBodyBytes)
+    // Backend express.json() does not run on multipart/form-data, so req.rawBody is undefined
+    // and verifyDeviceSignature falls back to Buffer.alloc(0) (EMPTY_BODY_SHA256).
+    val isMultipart = original.body?.contentType()?.type.equals("multipart", ignoreCase = true)
+    val bodySha256 =
+      if (isMultipart) {
+        CanonicalRequestSigner.EMPTY_BODY_SHA256
+      } else {
+        val rawBodyBytes =
+          original.body?.let { body ->
+            val buffer = Buffer()
+            body.writeTo(buffer)
+            buffer.readByteArray()
+          } ?: ByteArray(0)
+        CanonicalRequestSigner.sha256Hex(rawBodyBytes)
+      }
     val encodedQuery = original.url.encodedQuery
     val pathAndQuery = if (encodedQuery.isNullOrEmpty()) path else "$path?$encodedQuery"
     val timestampMillis = clockMillis()
