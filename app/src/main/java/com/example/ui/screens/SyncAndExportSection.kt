@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Wifi
@@ -62,9 +63,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import com.example.data.local.DeviceStatus
 import com.example.data.local.SyncQueueItemEntity
 import com.example.data.local.SyncStatus
 import com.example.data.sync.SyncPhase
+import com.example.ui.DeviceRegistrationUiState
 import com.example.ui.FinanceUiState
 import com.example.ui.theme.LocalFinanceColors
 import com.example.ui.theme.MonoFontFamily
@@ -86,6 +90,17 @@ fun SyncAndExportView(
   onGenerateJson: () -> String,
   onResetAllData: () -> Unit,
   onNotify: (String) -> Unit,
+  deviceRegistrationState: DeviceRegistrationUiState = DeviceRegistrationUiState(),
+  onRegisterDevice: (deviceLabel: String, recoveryAlias: String, enrollmentToken: String) -> Unit =
+    { _, _, _ -> },
+  onRefreshDeviceStatus: () -> Unit = {},
+  onRecoverDevice: (
+    recoveryAlias: String,
+    recoveryCode: String,
+    deviceLabel: String,
+    revokePreviousDevices: Boolean,
+  ) -> Unit = { _, _, _, _ -> },
+  onDismissRecoveryCode: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -99,6 +114,13 @@ fun SyncAndExportView(
   var deviceLabelInput by remember(state.syncSettings.deviceLabel) {
     mutableStateOf(state.syncSettings.deviceLabel)
   }
+  var recoveryAliasInput by remember(state.syncSettings.recoveryAlias) {
+    mutableStateOf(state.syncSettings.recoveryAlias.orEmpty())
+  }
+  var isRecoverMode by remember { mutableStateOf(false) }
+  var recoverAliasInput by remember { mutableStateOf("") }
+  var recoverCodeInput by remember { mutableStateOf("") }
+  var revokePreviousDevices by remember { mutableStateOf(true) }
   var confirmReset by remember { mutableStateOf(false) }
   var confirmFullHistory by remember { mutableStateOf(false) }
   var jsonPreviewTitle by remember { mutableStateOf<String?>(null) }
@@ -384,15 +406,49 @@ fun SyncAndExportView(
         }
       }
 
-      // 2. Device Security & Controlled Enrollment Card (API URL injected at build time)
+      // 2. Device Security, Explicit Registration & Self-Service Recovery Card
       item {
-        val needsEnrollment =
-          !state.syncSettings.isDeviceEnrolled || state.syncSettings.isDeviceRevoked
+        val settings = state.syncSettings
+        val normalizedStatus =
+          DeviceStatus.normalize(settings.deviceStatus).let { parsed ->
+            if (parsed == DeviceStatus.UNREGISTERED) {
+              when {
+                settings.isDeviceRevoked -> DeviceStatus.REVOKED
+                settings.isDeviceEnrolled -> DeviceStatus.ACTIVE
+                else -> DeviceStatus.UNREGISTERED
+              }
+            } else {
+              parsed
+            }
+          }
+        val isBusy =
+          deviceRegistrationState.isRegistering ||
+            deviceRegistrationState.isCheckingStatus ||
+            deviceRegistrationState.isRecovering
+        val needsTokenOrNotEnrolled = !settings.isDeviceEnrolled || settings.isDeviceRevoked
+        val needsRegistrationOrRecovery =
+          !settings.isDeviceEnrolled || settings.isDeviceRevoked || !settings.hasRecoveryConfigured
+
+        val statusLabel =
+          when (normalizedStatus) {
+            DeviceStatus.ACTIVE -> "Activo (ECDSA P-256)"
+            DeviceStatus.PENDING_APPROVAL -> "Pendiente de aprobación"
+            DeviceStatus.REVOKED -> "REVOCADO"
+            else -> "Sin registrar"
+          }
+        val statusColor =
+          when (normalizedStatus) {
+            DeviceStatus.REVOKED -> financeColors.expenseAccent
+            DeviceStatus.ACTIVE -> financeColors.incomeAccent
+            DeviceStatus.PENDING_APPROVAL -> financeColors.pendingAccent
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+          }
+
         Surface(
           shape = RoundedCornerShape(16.dp),
           color = MaterialTheme.colorScheme.surface,
           border = BorderStroke(1.dp, financeColors.cardBorder),
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().testTag("device_security_card"),
         ) {
           Column(
             modifier = Modifier.padding(16.dp),
@@ -412,99 +468,369 @@ fun SyncAndExportView(
                 style = MaterialTheme.typography.titleSmall,
               )
             }
-            Text(
-              text =
-                if (needsEnrollment) {
-                  "El servidor se configura automáticamente al compilar. Ingresa el código de vinculación de un solo uso generado en el administrador web para autorizar este dispositivo con firma ECDSA P-256."
-                } else {
-                  "Dispositivo vinculado y autenticado con firma criptográfica ECDSA P-256 (AndroidKeyStore). La conexión con el servidor es automática y segura."
-                },
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (state.syncSettings.deviceId.isNotBlank()) {
-              val enrollLabel =
-                when {
-                  state.syncSettings.isDeviceRevoked -> "REVOCADO"
-                  state.syncSettings.isDeviceEnrolled -> "Vinculado (ECDSA P-256)"
-                  else -> "Pendiente de vinculación"
-                }
+
+            if (settings.deviceId.isNotBlank()) {
               Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = financeColors.subtleSurface,
                 border = BorderStroke(1.dp, financeColors.cardBorder),
                 modifier = Modifier.fillMaxWidth(),
               ) {
-                Row(
-                  modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.SpaceBetween,
+                Column(
+                  modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, bottom = 10.dp, end = 4.dp),
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                  Column(modifier = Modifier.weight(1f)) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text = "Device ID • $statusLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = statusColor,
+                      )
+                      Text(
+                        text = settings.deviceId,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = MonoFontFamily,
+                        color = MaterialTheme.colorScheme.onSurface,
+                      )
+                    }
+                    IconButton(
+                      onClick = {
+                        clipboardManager.setText(AnnotatedString(settings.deviceId))
+                        onNotify("Device ID copiado al portapapeles")
+                      },
+                      modifier = Modifier.testTag("copy_device_id_btn"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copiar Device ID",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                      )
+                    }
+                  }
+
+                  if (!settings.ownerId.isNullOrBlank()) {
                     Text(
-                      text = "Device ID • $enrollLabel",
+                      text = "Owner ID: ${settings.ownerId}",
                       style = MaterialTheme.typography.labelSmall,
-                      fontWeight = FontWeight.Bold,
-                      color =
-                        if (state.syncSettings.isDeviceRevoked) financeColors.expenseAccent
-                        else if (state.syncSettings.isDeviceEnrolled) financeColors.incomeAccent
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                      text = state.syncSettings.deviceId,
-                      style = MaterialTheme.typography.bodySmall,
                       fontFamily = MonoFontFamily,
-                      color = MaterialTheme.colorScheme.onSurface,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
                     )
                   }
-                  IconButton(
-                    onClick = {
-                      clipboardManager.setText(AnnotatedString(state.syncSettings.deviceId))
-                      onNotify("Device ID copiado al portapapeles")
-                    },
-                    modifier = Modifier.testTag("copy_device_id_btn"),
-                  ) {
-                    Icon(
-                      imageVector = Icons.Rounded.ContentCopy,
-                      contentDescription = "Copiar Device ID",
-                      tint = MaterialTheme.colorScheme.primary,
-                      modifier = Modifier.size(20.dp),
+                  if (!settings.recoveryAlias.isNullOrBlank()) {
+                    Text(
+                      text = "Alias de recuperación: ${settings.recoveryAlias}",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                  }
+
+                  Row(
+                    modifier = Modifier.padding(top = 4.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Surface(
+                      shape = RoundedCornerShape(8.dp),
+                      color =
+                        if (settings.hasRecoveryConfigured) financeColors.incomeContainer
+                        else financeColors.pendingContainer,
+                    ) {
+                      Text(
+                        text =
+                          if (settings.hasRecoveryConfigured) "Recuperación configurada"
+                          else "Sin recuperación configurada",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color =
+                          if (settings.hasRecoveryConfigured) financeColors.incomeAccent
+                          else financeColors.pendingAccent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                      )
+                    }
                   }
                 }
               }
             }
-            if (needsEnrollment) {
-              OutlinedTextField(
-                value = authTokenInput,
-                onValueChange = { authTokenInput = it },
-                label = { Text("Código de vinculación (un solo uso)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("api_token_input"),
-                shape = RoundedCornerShape(12.dp),
-              )
-            }
-            OutlinedTextField(
-              value = deviceLabelInput,
-              onValueChange = { deviceLabelInput = it },
-              label = { Text("Etiqueta del dispositivo") },
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth().testTag("device_label_input"),
-              shape = RoundedCornerShape(12.dp),
-            )
-            Button(
-              onClick = {
-                onSaveSyncConfig(
-                  state.syncSettings.apiEndpointUrl,
-                  if (needsEnrollment) authTokenInput else "",
-                  state.syncSettings.autoSyncOnWifi,
-                  deviceLabelInput,
-                )
-              },
-              modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_api_config_btn"),
+
+            OutlinedButton(
+              onClick = onRefreshDeviceStatus,
+              enabled = !isBusy,
+              modifier = Modifier.fillMaxWidth().height(44.dp).testTag("check_device_status_btn"),
               shape = RoundedCornerShape(12.dp),
             ) {
-              Text(if (needsEnrollment) "Vincular dispositivo" else "Guardar etiqueta del dispositivo")
+              if (deviceRegistrationState.isCheckingStatus) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+              } else {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+              }
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Verificar estado en servidor")
+            }
+
+            deviceRegistrationState.lastErrorMessage?.let { errorMsg ->
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = financeColors.expenseContainer,
+                modifier = Modifier.fillMaxWidth().testTag("device_registration_error_banner"),
+              ) {
+                Text(
+                  text = errorMsg,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = financeColors.expenseAccent,
+                  modifier = Modifier.padding(10.dp),
+                )
+              }
+            }
+
+            deviceRegistrationState.lastStatusMessage?.let { statusMsg ->
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = financeColors.incomeContainer,
+                modifier = Modifier.fillMaxWidth().testTag("device_registration_status_banner"),
+              ) {
+                Text(
+                  text = statusMsg,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = financeColors.incomeAccent,
+                  modifier = Modifier.padding(10.dp),
+                )
+              }
+            }
+
+            deviceRegistrationState.lastRecoverySummary?.let { summary ->
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = financeColors.subtleSurface,
+                border = BorderStroke(1.dp, financeColors.cardBorder),
+                modifier = Modifier.fillMaxWidth().testTag("device_recovery_summary_banner"),
+              ) {
+                Text(
+                  text = summary,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  modifier = Modifier.padding(10.dp),
+                )
+              }
+            }
+
+            if (needsRegistrationOrRecovery) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                if (!isRecoverMode) {
+                  Button(
+                    onClick = { isRecoverMode = false },
+                    modifier = Modifier.weight(1f).height(42.dp).testTag("device_mode_register_tab"),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                  ) {
+                    Text("Registrar dispositivo", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  }
+                  OutlinedButton(
+                    onClick = { isRecoverMode = true },
+                    modifier = Modifier.weight(1f).height(42.dp).testTag("device_mode_recover_tab"),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                  ) {
+                    Text("Recuperar mis datos", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  }
+                } else {
+                  OutlinedButton(
+                    onClick = { isRecoverMode = false },
+                    modifier = Modifier.weight(1f).height(42.dp).testTag("device_mode_register_tab"),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                  ) {
+                    Text("Registrar dispositivo", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  }
+                  Button(
+                    onClick = { isRecoverMode = true },
+                    modifier = Modifier.weight(1f).height(42.dp).testTag("device_mode_recover_tab"),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                  ) {
+                    Text("Recuperar mis datos", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  }
+                }
+              }
+
+              if (!isRecoverMode) {
+                Text(
+                  text =
+                    if (settings.isDeviceEnrolled && !settings.hasRecoveryConfigured) {
+                      "Este dispositivo ya está vinculado, pero aún no tiene perfil de recuperación. Regístralo para guardar sus metadatos y generar tu código único de respaldo."
+                    } else {
+                      "Registra este dispositivo explícitamente con firma ECDSA P-256 (AndroidKeyStore) y configura un alias para recibir tu código único de recuperación."
+                    },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                  value = deviceLabelInput,
+                  onValueChange = { deviceLabelInput = it },
+                  label = { Text("Etiqueta del dispositivo") },
+                  singleLine = true,
+                  modifier = Modifier.fillMaxWidth().testTag("device_label_input"),
+                  shape = RoundedCornerShape(12.dp),
+                )
+                OutlinedTextField(
+                  value = recoveryAliasInput,
+                  onValueChange = { recoveryAliasInput = it },
+                  label = { Text("Correo o alias de recuperación") },
+                  placeholder = { Text("ej. usuario@correo.com") },
+                  singleLine = true,
+                  modifier = Modifier.fillMaxWidth().testTag("recovery_alias_input"),
+                  shape = RoundedCornerShape(12.dp),
+                )
+                if (needsTokenOrNotEnrolled) {
+                  OutlinedTextField(
+                    value = authTokenInput,
+                    onValueChange = { authTokenInput = it },
+                    label = { Text("Código de vinculación (si aplica)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("api_token_input"),
+                    shape = RoundedCornerShape(12.dp),
+                  )
+                }
+                Button(
+                  onClick = {
+                    onRegisterDevice(
+                      deviceLabelInput,
+                      recoveryAliasInput,
+                      if (needsTokenOrNotEnrolled) authTokenInput else "",
+                    )
+                  },
+                  enabled = !isBusy,
+                  modifier = Modifier.fillMaxWidth().height(48.dp).testTag("register_device_btn"),
+                  shape = RoundedCornerShape(12.dp),
+                ) {
+                  if (deviceRegistrationState.isRegistering) {
+                    CircularProgressIndicator(
+                      modifier = Modifier.size(16.dp),
+                      strokeWidth = 2.dp,
+                      color = Color.White,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                  }
+                  Text("Registrar dispositivo")
+                }
+              } else {
+                Text(
+                  text =
+                    "Si cambiaste o perdiste tu teléfono, ingresa tu alias y el código de recuperación para migrar tus movimientos, cuentas y presupuestos a este dispositivo.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                  value = recoverAliasInput,
+                  onValueChange = { recoverAliasInput = it },
+                  label = { Text("Correo o alias de recuperación") },
+                  placeholder = { Text("ej. usuario@correo.com") },
+                  singleLine = true,
+                  modifier = Modifier.fillMaxWidth().testTag("recover_alias_input"),
+                  shape = RoundedCornerShape(12.dp),
+                )
+                OutlinedTextField(
+                  value = recoverCodeInput,
+                  onValueChange = { recoverCodeInput = it },
+                  label = { Text("Código de recuperación") },
+                  placeholder = { Text("ej. ABCD-EFGH-1234-5678") },
+                  singleLine = true,
+                  modifier = Modifier.fillMaxWidth().testTag("recover_code_input"),
+                  shape = RoundedCornerShape(12.dp),
+                )
+                OutlinedTextField(
+                  value = deviceLabelInput,
+                  onValueChange = { deviceLabelInput = it },
+                  label = { Text("Etiqueta de este dispositivo") },
+                  singleLine = true,
+                  modifier = Modifier.fillMaxWidth().testTag("device_label_input"),
+                  shape = RoundedCornerShape(12.dp),
+                )
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                      text = "Revocar dispositivos anteriores",
+                      style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                      text = "Desactiva el acceso del teléfono anterior al completar la migración",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  Switch(
+                    checked = revokePreviousDevices,
+                    onCheckedChange = { revokePreviousDevices = it },
+                    modifier = Modifier.testTag("recover_revoke_previous_switch"),
+                  )
+                }
+                Button(
+                  onClick = {
+                    onRecoverDevice(
+                      recoverAliasInput,
+                      recoverCodeInput,
+                      deviceLabelInput,
+                      revokePreviousDevices,
+                    )
+                  },
+                  enabled = !isBusy,
+                  modifier = Modifier.fillMaxWidth().height(48.dp).testTag("recover_device_btn"),
+                  shape = RoundedCornerShape(12.dp),
+                ) {
+                  if (deviceRegistrationState.isRecovering) {
+                    CircularProgressIndicator(
+                      modifier = Modifier.size(16.dp),
+                      strokeWidth = 2.dp,
+                      color = Color.White,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                  }
+                  Text("Restaurar mis datos")
+                }
+              }
+            } else {
+              Text(
+                text =
+                  "Dispositivo registrado y autenticado con firma criptográfica ECDSA P-256 (AndroidKeyStore). La conexión con el servidor es automática y segura.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              OutlinedTextField(
+                value = deviceLabelInput,
+                onValueChange = { deviceLabelInput = it },
+                label = { Text("Etiqueta del dispositivo") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("device_label_input"),
+                shape = RoundedCornerShape(12.dp),
+              )
+              Button(
+                onClick = {
+                  onSaveSyncConfig(
+                    settings.apiEndpointUrl,
+                    "",
+                    settings.autoSyncOnWifi,
+                    deviceLabelInput,
+                  )
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_api_config_btn"),
+                shape = RoundedCornerShape(12.dp),
+              ) {
+                Text("Guardar etiqueta del dispositivo")
+              }
             }
           }
         }
@@ -702,6 +1028,63 @@ fun SyncAndExportView(
         }
       },
       dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancelar") } },
+    )
+  }
+
+  deviceRegistrationState.oneTimeRecoveryCode?.let { recoveryCode ->
+    AlertDialog(
+      onDismissRequest = {},
+      properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+      title = { Text("Guarda tu código de recuperación") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text(
+            text =
+              "Este código se muestra una única vez y NO se guarda en el teléfono ni se puede volver a consultar. Si cambias o pierdes este dispositivo, lo necesitarás para restaurar tus datos.",
+            style = MaterialTheme.typography.bodySmall,
+          )
+          if (!deviceRegistrationState.oneTimeRecoveryAlias.isNullOrBlank()) {
+            Text(
+              text = "Alias: ${deviceRegistrationState.oneTimeRecoveryAlias}",
+              style = MaterialTheme.typography.bodySmall,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = recoveryCode,
+              fontFamily = MonoFontFamily,
+              fontWeight = FontWeight.Bold,
+              style = MaterialTheme.typography.titleMedium,
+              modifier = Modifier.padding(14.dp).testTag("one_time_recovery_code_text"),
+            )
+          }
+          OutlinedButton(
+            onClick = {
+              clipboardManager.setText(AnnotatedString(recoveryCode))
+              onNotify("Código de recuperación copiado")
+            },
+            modifier = Modifier.fillMaxWidth().testTag("copy_recovery_code_btn"),
+            shape = RoundedCornerShape(10.dp),
+          ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Copiar código")
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = onDismissRecoveryCode,
+          modifier = Modifier.testTag("acknowledge_recovery_code_btn"),
+        ) {
+          Text("Ya guardé mi código")
+        }
+      },
     )
   }
 }

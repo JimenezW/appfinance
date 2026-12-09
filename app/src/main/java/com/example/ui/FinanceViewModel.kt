@@ -9,6 +9,7 @@ import com.example.data.local.BudgetEntity
 import com.example.data.local.BudgetItemEntity
 import com.example.data.local.ClassificationEntity
 import com.example.data.local.DetailItemEntity
+import com.example.data.local.DeviceStatus
 import com.example.data.local.FinanceTransactionEntity
 import com.example.data.local.MerchantEntity
 import com.example.data.local.ScheduledRuleEntity
@@ -22,6 +23,7 @@ import com.example.data.repository.FinanceRepository
 import com.example.data.sync.BankStatementParserInfo
 import com.example.data.sync.BankStatementRecord
 import com.example.data.sync.ConnectivityMonitor
+import com.example.data.sync.DeviceHardwareInfo
 import com.example.data.sync.SharedPrefsSyncTelemetryStore
 import com.example.data.sync.SyncDailyTelemetry
 import com.example.data.sync.SyncManager
@@ -74,6 +76,17 @@ data class BankStatementsUiState(
   val lastSuccessMessage: String? = null,
   val lastSuccessDetails: String? = null,
   val lastErrorMessage: String? = null,
+)
+
+data class DeviceRegistrationUiState(
+  val isRegistering: Boolean = false,
+  val isCheckingStatus: Boolean = false,
+  val isRecovering: Boolean = false,
+  val oneTimeRecoveryCode: String? = null,
+  val oneTimeRecoveryAlias: String? = null,
+  val lastStatusMessage: String? = null,
+  val lastErrorMessage: String? = null,
+  val lastRecoverySummary: String? = null,
 )
 
 data class CaptureFormState(
@@ -2160,6 +2173,180 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
   fun clearBankStatementBanner() {
     _bankStatementsState.update {
       it.copy(lastSuccessMessage = null, lastSuccessDetails = null, lastErrorMessage = null)
+    }
+  }
+
+  private val _deviceRegistrationState = MutableStateFlow(DeviceRegistrationUiState())
+  val deviceRegistrationState: StateFlow<DeviceRegistrationUiState> =
+    _deviceRegistrationState.asStateFlow()
+
+  fun registerDevice(
+    deviceLabel: String,
+    recoveryAlias: String,
+    enrollmentToken: String,
+  ) {
+    viewModelScope.launch {
+      _deviceRegistrationState.update {
+        it.copy(
+          isRegistering = true,
+          lastStatusMessage = null,
+          lastErrorMessage = null,
+        )
+      }
+      val result =
+        syncManager.registerDevice(
+          deviceLabel = deviceLabel,
+          recoveryAlias = recoveryAlias,
+          enrollmentToken = enrollmentToken,
+          hardware = DeviceHardwareInfo.fromBuild(),
+        )
+      result.fold(
+        onSuccess = { reg ->
+          val cleanAlias = recoveryAlias.trim()
+          val code = reg.recoveryCode?.trim()?.takeIf { it.isNotEmpty() }
+          val statusMsg =
+            if (code != null) {
+              "Dispositivo registrado (${reg.status}). Guarda tu código de recuperación."
+            } else {
+              "Dispositivo ya vinculado (${reg.status}); metadatos actualizados."
+            }
+          _deviceRegistrationState.update {
+            it.copy(
+              isRegistering = false,
+              oneTimeRecoveryCode = code,
+              oneTimeRecoveryAlias = if (code != null) cleanAlias else null,
+              lastStatusMessage = statusMsg,
+              lastErrorMessage = null,
+              lastRecoverySummary = null,
+            )
+          }
+          _snackbarMessages.tryEmit(statusMsg)
+        },
+        onFailure = { error ->
+          val msg = error.message ?: "No se pudo registrar el dispositivo."
+          _deviceRegistrationState.update {
+            it.copy(
+              isRegistering = false,
+              lastErrorMessage = msg,
+            )
+          }
+          _snackbarMessages.tryEmit(msg)
+        },
+      )
+    }
+  }
+
+  fun refreshDeviceStatus() {
+    viewModelScope.launch {
+      _deviceRegistrationState.update {
+        it.copy(
+          isCheckingStatus = true,
+          lastErrorMessage = null,
+        )
+      }
+      val result = syncManager.refreshDeviceStatus()
+      result.fold(
+        onSuccess = { profile ->
+          val recoveryLabel =
+            if (profile.hasRecoveryConfigured) "con recuperación configurada"
+            else "sin recuperación configurada"
+          val statusText =
+            when (profile.status) {
+              DeviceStatus.ACTIVE -> "Estado verificado: Activo ($recoveryLabel)"
+              DeviceStatus.PENDING_APPROVAL -> "Estado verificado: Pendiente de aprobación ($recoveryLabel)"
+              DeviceStatus.REVOKED -> "Estado verificado: REVOCADO"
+              else -> "Estado verificado: ${profile.status}"
+            }
+          _deviceRegistrationState.update {
+            it.copy(
+              isCheckingStatus = false,
+              lastStatusMessage = statusText,
+              lastErrorMessage = null,
+            )
+          }
+          _snackbarMessages.tryEmit(statusText)
+        },
+        onFailure = { error ->
+          val msg = error.message ?: "No se pudo verificar el estado del dispositivo."
+          _deviceRegistrationState.update {
+            it.copy(
+              isCheckingStatus = false,
+              lastErrorMessage = msg,
+            )
+          }
+          _snackbarMessages.tryEmit(msg)
+        },
+      )
+    }
+  }
+
+  fun recoverDevice(
+    recoveryAlias: String,
+    recoveryCode: String,
+    deviceLabel: String,
+    revokePreviousDevices: Boolean,
+  ) {
+    viewModelScope.launch {
+      _deviceRegistrationState.update {
+        it.copy(
+          isRecovering = true,
+          lastStatusMessage = null,
+          lastErrorMessage = null,
+          lastRecoverySummary = null,
+        )
+      }
+      val result =
+        syncManager.recoverDevice(
+          recoveryAlias = recoveryAlias,
+          recoveryCode = recoveryCode,
+          deviceLabel = deviceLabel,
+          revokePreviousDevices = revokePreviousDevices,
+          hardware = DeviceHardwareInfo.fromBuild(),
+        )
+      result.fold(
+        onSuccess = { outcome ->
+          val counts = outcome.recovery.migratedCounts
+          val txCount = counts["transactions"] ?: 0
+          val budgetCount = counts["budgets"] ?: 0
+          val bankCount = counts["bankStatementUploads"] ?: 0
+          val migratedPart =
+            buildList {
+                add("$txCount movs")
+                if (budgetCount > 0) add("$budgetCount presupuestos")
+                if (bankCount > 0) add("$bankCount estados PDF")
+                if (outcome.recovery.revokedPreviousDeviceIds.isNotEmpty()) {
+                  add("${outcome.recovery.revokedPreviousDeviceIds.size} disp. revocados")
+                }
+              }
+              .joinToString(" • ")
+          val summary = "Migrados en servidor: $migratedPart • ${outcome.pullStatus.message}"
+          _deviceRegistrationState.update {
+            it.copy(
+              isRecovering = false,
+              lastStatusMessage = "Cuenta recuperada en este dispositivo (${outcome.recovery.status})",
+              lastErrorMessage = null,
+              lastRecoverySummary = summary,
+            )
+          }
+          _snackbarMessages.tryEmit("Dispositivo recuperado • ${outcome.pullStatus.message}")
+        },
+        onFailure = { error ->
+          val msg = error.message ?: "No se pudo recuperar la cuenta en este dispositivo."
+          _deviceRegistrationState.update {
+            it.copy(
+              isRecovering = false,
+              lastErrorMessage = msg,
+            )
+          }
+          _snackbarMessages.tryEmit(msg)
+        },
+      )
+    }
+  }
+
+  fun dismissRecoveryCodeDialog() {
+    _deviceRegistrationState.update {
+      it.copy(oneTimeRecoveryCode = null, oneTimeRecoveryAlias = null)
     }
   }
 
