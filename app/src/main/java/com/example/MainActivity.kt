@@ -162,6 +162,7 @@ fun MisFinanzasApp(
   val context = androidx.compose.ui.platform.LocalContext.current
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val bankStatementsState by viewModel.bankStatementsState.collectAsStateWithLifecycle()
+  val deviceRegistrationState by viewModel.deviceRegistrationState.collectAsStateWithLifecycle()
   val isDownloadingStatement by viewModel.isDownloadingStatement.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
   var minSplashElapsed by remember { mutableStateOf(false) }
@@ -405,6 +406,11 @@ fun MisFinanzasApp(
                       bankStatementsState = bankStatementsState,
                       onRefreshBankStatements = viewModel::loadBankStatementsData,
                       onUploadBankStatementPdf = viewModel::uploadBankStatementPdf,
+                      deviceRegistrationState = deviceRegistrationState,
+                      onRegisterDevice = viewModel::registerDevice,
+                      onRefreshDeviceStatus = viewModel::refreshDeviceStatus,
+                      onRecoverDevice = viewModel::recoverDevice,
+                      onDismissRecoveryCode = viewModel::dismissRecoveryCodeDialog,
                     )
                 }
               }

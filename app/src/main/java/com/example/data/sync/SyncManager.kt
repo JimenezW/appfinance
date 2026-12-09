@@ -3,6 +3,7 @@ package com.example.data.sync
 import com.example.data.local.AccountEntity
 import com.example.data.local.ClassificationEntity
 import com.example.data.local.DetailItemEntity
+import com.example.data.local.DeviceStatus
 import com.example.data.local.FinanceDao
 import com.example.data.local.FinanceTransactionEntity
 import com.example.data.local.MerchantEntity
@@ -235,6 +236,7 @@ class SyncManager(
                 activeSettings.copy(
                   isDeviceEnrolled = true,
                   isDeviceRevoked = false,
+                  deviceStatus = DeviceStatus.ACTIVE,
                   enrollmentToken = "",
                   apiAuthToken = "",
                   lastSuccessfulSyncMillis = now,
@@ -425,6 +427,7 @@ class SyncManager(
             settings.copy(
               isDeviceEnrolled = true,
               isDeviceRevoked = false,
+              deviceStatus = DeviceStatus.ACTIVE,
               enrollmentToken = "",
               apiAuthToken = "",
               lastSuccessfulSyncMillis = now,
@@ -916,9 +919,16 @@ class SyncManager(
     }
 
     val isRevoked = failure.errorCode == "DEVICE_REVOKED"
+    val nextDeviceStatus =
+      when {
+        isRevoked -> DeviceStatus.REVOKED
+        failure.errorCode == "DEVICE_PENDING_APPROVAL" -> DeviceStatus.PENDING_APPROVAL
+        else -> settings.deviceStatus
+      }
     dao.upsertSyncSettings(
       settings.copy(
         isDeviceRevoked = settings.isDeviceRevoked || isRevoked,
+        deviceStatus = nextDeviceStatus,
         autoSyncOnWifi = if (isRevoked) false else settings.autoSyncOnWifi,
         lastAttemptMillis = now,
         nextAllowedAttemptMillis = if (isRevoked) 0L else nextAllowed,
@@ -1169,6 +1179,385 @@ class SyncManager(
       is SyncTransportResult.Failure ->
         Result.failure(IllegalStateException(result.message))
     }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Explicit device registration / status / recovery (tag `Devices` of backFinanceApp OpenAPI)
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * Registers this device explicitly via POST /api/v1/devices/register and creates the owner's
+   * recovery profile. Signed with ECDSA P-256 and TOFU headers (X-Device-Public-Key,
+   * X-Enrollment-Token). The returned recoveryCode is never persisted locally.
+   */
+  suspend fun registerDevice(
+    deviceLabel: String,
+    recoveryAlias: String,
+    enrollmentToken: String = "",
+    hardware: DeviceHardwareInfo,
+  ): Result<DeviceRegistrationResult> =
+    mutex.withLock {
+      DeviceRegistrationApi.validateDeviceLabel(deviceLabel)?.let {
+        return Result.failure(DeviceApiException(it))
+      }
+      DeviceRegistrationApi.validateRecoveryAlias(recoveryAlias)?.let {
+        return Result.failure(DeviceApiException(it))
+      }
+      val base = ensureDeviceSettings()
+      if (base.apiEndpointUrl.isBlank()) {
+        return Result.failure(
+          DeviceApiException("La URL del servidor no está configurada en esta compilación.")
+        )
+      }
+      val cleanLabel = deviceLabel.trim()
+      val cleanToken = enrollmentToken.trim()
+      var settings =
+        base.copy(
+          deviceLabel = cleanLabel,
+          enrollmentToken = cleanToken.ifEmpty { base.enrollmentToken },
+        )
+      dao.upsertSyncSettings(settings)
+
+      val url = SyncUrlHelper.deviceRegisterUrl(settings.apiEndpointUrl)
+      val payload =
+        DeviceRegistrationApi.buildRegisterPayload(
+          deviceLabel = cleanLabel,
+          recoveryAlias = recoveryAlias,
+          hardware = hardware,
+        )
+      // Always send TOFU headers: the server ignores the public key if it already knows the device.
+      val auth = authContextFrom(settings).copy(isEnrolled = false)
+      var result = transport.postJson(endpointUrl = url, jsonPayload = payload, authContext = auth)
+      if (result is SyncTransportResult.Failure && result.errorCode == "REPLAY_DETECTED") {
+        result = transport.postJson(endpointUrl = url, jsonPayload = payload, authContext = auth)
+      }
+      val now = clockMillis()
+      when (result) {
+        is SyncTransportResult.Success -> {
+          val parsed =
+            runCatching { DeviceRegistrationApi.parseRegisterResponse(result.responseBody) }
+              .getOrElse { e ->
+                return Result.failure(
+                  DeviceApiException(
+                    "Respuesta de registro inválida: ${e.message ?: "formato desconocido"}",
+                    httpCode = result.httpCode,
+                  )
+                )
+              }
+          val isActive = parsed.status == DeviceStatus.ACTIVE
+          val isRevoked = parsed.status == DeviceStatus.REVOKED
+          settings =
+            settings.copy(
+              ownerId = parsed.ownerId ?: settings.ownerId,
+              recoveryAlias = recoveryAlias.trim(),
+              hasRecoveryConfigured = true,
+              deviceStatus = parsed.status,
+              enrolledAtMillis = parsed.enrolledAtMillis ?: now,
+              lastStatusCheckMillis = now,
+              isDeviceEnrolled = isActive,
+              isDeviceRevoked = isRevoked,
+              enrollmentToken = "",
+              apiAuthToken = "",
+              lastSyncMessage = "Dispositivo registrado (${parsed.status})",
+            )
+          dao.upsertSyncSettings(settings)
+          if (isActive &&
+            (_runtimeStatus.value.phase == SyncPhase.REVOKED ||
+              _runtimeStatus.value.phase == SyncPhase.ERROR)
+          ) {
+            _runtimeStatus.value =
+              SyncRuntimeStatus(
+                phase = SyncPhase.IDLE,
+                message = "Dispositivo registrado • Listo para sincronizar",
+              )
+          } else if (isRevoked) {
+            _runtimeStatus.value =
+              SyncRuntimeStatus(
+                phase = SyncPhase.REVOKED,
+                message = "Dispositivo revocado • Sincronización automática detenida",
+              )
+          }
+          Result.success(parsed)
+        }
+        is SyncTransportResult.Failure -> {
+          val err = deviceFailureToException(result, operation = DeviceOperation.REGISTER)
+          persistDeviceFailure(settings, result, err.message.orEmpty(), now, url)
+          Result.failure(err)
+        }
+      }
+    }
+
+  /**
+   * Queries GET /api/v1/devices/me to refresh registration status and metadata. Always signs with
+   * `isEnrolled = true` (no TOFU headers) so checking status never triggers implicit enrollment
+   * and can still reconcile state even when local `isDeviceEnrolled` is false.
+   */
+  suspend fun refreshDeviceStatus(): Result<DeviceProfile> =
+    mutex.withLock {
+      val settings = ensureDeviceSettings()
+      if (settings.apiEndpointUrl.isBlank()) {
+        return Result.failure(
+          DeviceApiException("La URL del servidor no está configurada en esta compilación.")
+        )
+      }
+      val url = SyncUrlHelper.deviceMeUrl(settings.apiEndpointUrl)
+      val auth = authContextFrom(settings).copy(isEnrolled = true)
+      var result = transport.getJson(endpointUrl = url, authContext = auth)
+      if (result is SyncTransportResult.Failure && result.errorCode == "REPLAY_DETECTED") {
+        result = transport.getJson(endpointUrl = url, authContext = auth)
+      }
+      val now = clockMillis()
+      when (result) {
+        is SyncTransportResult.Success -> {
+          val profile =
+            runCatching { DeviceRegistrationApi.parseDeviceMeResponse(result.responseBody) }
+              .getOrElse { e ->
+                return Result.failure(
+                  DeviceApiException(
+                    "Respuesta de estado inválida: ${e.message ?: "formato desconocido"}",
+                    httpCode = result.httpCode,
+                  )
+                )
+              }
+          val isActive = profile.status == DeviceStatus.ACTIVE
+          val isRevoked = profile.status == DeviceStatus.REVOKED
+          dao.upsertSyncSettings(
+            settings.copy(
+              ownerId = profile.ownerId ?: settings.ownerId,
+              hasRecoveryConfigured = profile.hasRecoveryConfigured,
+              deviceStatus = profile.status,
+              deviceLabel = profile.deviceLabel ?: settings.deviceLabel,
+              enrolledAtMillis = profile.enrolledAtMillis ?: settings.enrolledAtMillis,
+              lastStatusCheckMillis = now,
+              isDeviceEnrolled = isActive,
+              isDeviceRevoked = isRevoked,
+              autoSyncOnWifi = if (isRevoked) false else settings.autoSyncOnWifi,
+            )
+          )
+          if (isRevoked) {
+            _runtimeStatus.value =
+              SyncRuntimeStatus(
+                phase = SyncPhase.REVOKED,
+                message = "Dispositivo revocado • Sincronización automática detenida",
+              )
+          } else if (isActive && _runtimeStatus.value.phase == SyncPhase.REVOKED) {
+            _runtimeStatus.value =
+              SyncRuntimeStatus(
+                phase = SyncPhase.IDLE,
+                message = "Dispositivo activo • Listo para sincronizar",
+              )
+          }
+          Result.success(profile)
+        }
+        is SyncTransportResult.Failure -> {
+          if (result.httpCode == 404) {
+            dao.upsertSyncSettings(
+              settings.copy(
+                isDeviceEnrolled = false,
+                isDeviceRevoked = false,
+                deviceStatus = DeviceStatus.UNREGISTERED,
+                hasRecoveryConfigured = false,
+                lastStatusCheckMillis = now,
+              )
+            )
+            return Result.failure(
+              DeviceApiException(
+                "El servidor no reconoce este dispositivo. Regístralo o recupera tu cuenta.",
+                httpCode = 404,
+                errorCode = result.errorCode,
+              )
+            )
+          }
+          val err = deviceFailureToException(result, operation = DeviceOperation.STATUS)
+          persistDeviceFailure(settings, result, err.message.orEmpty(), now, url)
+          Result.failure(err)
+        }
+      }
+    }
+
+  /**
+   * Self-service recovery on a new (or reinstalled) phone via POST /api/v1/devices/recover. On
+   * success, the backend migrates the owner's data to this deviceId and the app immediately pulls
+   * the full history (`since=0`) to restore it locally.
+   */
+  suspend fun recoverDevice(
+    recoveryAlias: String,
+    recoveryCode: String,
+    deviceLabel: String,
+    revokePreviousDevices: Boolean = true,
+    hardware: DeviceHardwareInfo,
+  ): Result<DeviceRecoveryOutcome> =
+    mutex.withLock {
+      DeviceRegistrationApi.validateRecoveryAlias(recoveryAlias)?.let {
+        return Result.failure(DeviceApiException(it))
+      }
+      DeviceRegistrationApi.validateRecoveryCode(recoveryCode)?.let {
+        return Result.failure(DeviceApiException(it))
+      }
+      DeviceRegistrationApi.validateDeviceLabel(deviceLabel)?.let {
+        return Result.failure(DeviceApiException(it))
+      }
+      val base = ensureDeviceSettings()
+      if (base.apiEndpointUrl.isBlank()) {
+        return Result.failure(
+          DeviceApiException("La URL del servidor no está configurada en esta compilación.")
+        )
+      }
+      // A revoked deviceId can't be reused: rotate to a fresh identity before recovering.
+      var settings =
+        if (base.isDeviceRevoked) {
+          base.copy(
+            deviceId = UUID.randomUUID().toString(),
+            isDeviceEnrolled = false,
+            isDeviceRevoked = false,
+            deviceStatus = DeviceStatus.UNREGISTERED,
+            ownerId = null,
+            hasRecoveryConfigured = false,
+            enrolledAtMillis = null,
+          )
+        } else {
+          base
+        }
+      settings = settings.copy(deviceLabel = deviceLabel.trim())
+      dao.upsertSyncSettings(settings)
+
+      val url = SyncUrlHelper.deviceRecoverUrl(settings.apiEndpointUrl)
+      val payload =
+        DeviceRegistrationApi.buildRecoverPayload(
+          recoveryAlias = recoveryAlias,
+          recoveryCode = recoveryCode,
+          deviceLabel = deviceLabel,
+          hardware = hardware,
+          revokePreviousDevices = revokePreviousDevices,
+        )
+      val auth = authContextFrom(settings).copy(isEnrolled = false)
+      var result = transport.postJson(endpointUrl = url, jsonPayload = payload, authContext = auth)
+      if (result is SyncTransportResult.Failure && result.errorCode == "REPLAY_DETECTED") {
+        result = transport.postJson(endpointUrl = url, jsonPayload = payload, authContext = auth)
+      }
+      val now = clockMillis()
+      when (result) {
+        is SyncTransportResult.Success -> {
+          val parsed =
+            runCatching { DeviceRegistrationApi.parseRecoverResponse(result.responseBody) }
+              .getOrElse { e ->
+                return Result.failure(
+                  DeviceApiException(
+                    "Respuesta de recuperación inválida: ${e.message ?: "formato desconocido"}",
+                    httpCode = result.httpCode,
+                  )
+                )
+              }
+          val isActive = parsed.status == DeviceStatus.ACTIVE
+          val isRevoked = parsed.status == DeviceStatus.REVOKED
+          settings =
+            settings.copy(
+              ownerId = parsed.ownerId ?: settings.ownerId,
+              recoveryAlias = recoveryAlias.trim(),
+              hasRecoveryConfigured = true,
+              deviceStatus = parsed.status,
+              enrolledAtMillis = parsed.enrolledAtMillis ?: now,
+              lastStatusCheckMillis = now,
+              isDeviceEnrolled = isActive,
+              isDeviceRevoked = isRevoked,
+              enrollmentToken = "",
+              apiAuthToken = "",
+              autoSyncOnWifi = !isRevoked,
+              // Force a full-history pull so migrated data is restored into Room.
+              lastSyncServerMillis = 0L,
+              lastPullSuccessMillis = 0L,
+              nextAllowedAttemptMillis = 0L,
+              consecutiveFailures = 0,
+              lastSyncMessage = "Datos recuperados en este dispositivo",
+            )
+          dao.upsertSyncSettings(settings)
+          val pullStatus =
+            if (isActive) {
+              executePullLocked(
+                settings = settings,
+                lastSentCount = 0,
+                sinceMillisOverride = 0L,
+                isAutomatic = false,
+              )
+            } else {
+              SyncRuntimeStatus(
+                phase = if (isRevoked) SyncPhase.REVOKED else SyncPhase.IDLE,
+                message = "Dispositivo en estado ${parsed.status}",
+              )
+            }
+          Result.success(DeviceRecoveryOutcome(recovery = parsed, pullStatus = pullStatus))
+        }
+        is SyncTransportResult.Failure -> {
+          val err = deviceFailureToException(result, operation = DeviceOperation.RECOVER)
+          persistDeviceFailure(settings, result, err.message.orEmpty(), now, url)
+          Result.failure(err)
+        }
+      }
+    }
+
+  private suspend fun persistDeviceFailure(
+    settings: SyncSettingsEntity,
+    failure: SyncTransportResult.Failure,
+    userMessage: String,
+    now: Long,
+    url: String,
+  ) {
+    val isRevoked = failure.errorCode == "DEVICE_REVOKED"
+    val diag =
+      buildDiagnosticReport(
+        operation = url,
+        deviceId = settings.deviceId,
+        httpCode = failure.httpCode,
+        errorCode = failure.errorCode,
+        errorMessage = userMessage,
+      )
+    dao.upsertSyncSettings(
+      settings.copy(
+        isDeviceRevoked = settings.isDeviceRevoked || isRevoked,
+        deviceStatus = if (isRevoked) DeviceStatus.REVOKED else settings.deviceStatus,
+        autoSyncOnWifi = if (isRevoked) false else settings.autoSyncOnWifi,
+        lastAttemptMillis = now,
+        lastSyncMessage = "$userMessage\n---\n$diag",
+      )
+    )
+  }
+
+  private fun deviceFailureToException(
+    failure: SyncTransportResult.Failure,
+    operation: DeviceOperation,
+  ): DeviceApiException {
+    val message =
+      when {
+        operation == DeviceOperation.REGISTER && failure.httpCode == 409 ->
+          "Ese alias de recuperación ya está registrado. Usa \"Recuperar mis datos\" con tu código de recuperación."
+        operation == DeviceOperation.RECOVER && failure.httpCode == 401 &&
+          failure.errorCode !in setOf("TIMESTAMP_EXPIRED", "INVALID_SIGNATURE", "REPLAY_DETECTED") ->
+          "Alias o código de recuperación inválidos."
+        failure.httpCode == 429 || failure.errorCode == "RATE_LIMIT_EXCEEDED" ->
+          "Demasiados intentos (429). Espera unos minutos antes de reintentar."
+        failure.errorCode == "TIMESTAMP_EXPIRED" ->
+          "Desfase de reloj detectado (401). Verifica la fecha/hora automática del teléfono."
+        failure.errorCode == "INVALID_SIGNATURE" ->
+          "Firma criptográfica inválida (401). Verifica la configuración de llave del dispositivo."
+        failure.errorCode == "DEVICE_REVOKED" ->
+          "Dispositivo revocado (403). Usa \"Recuperar mis datos\" para vincular este teléfono."
+        failure.errorCode == "DEVICE_PENDING_APPROVAL" ->
+          "Dispositivo pendiente de aprobación (403). Apruébalo desde el administrador web."
+        failure.errorCode == "ENROLLMENT_TOKEN_EXPIRED" ->
+          "El código de vinculación expiró (403). Genera un código nuevo en el administrador web."
+        failure.errorCode == "INVALID_ENROLLMENT_TOKEN" ->
+          "Código de vinculación inválido (403). Ingresa el código de un solo uso generado en el administrador web."
+        failure.httpCode != null && failure.httpCode >= 500 ->
+          "Servidor no disponible (${failure.httpCode}). Intenta nuevamente en unos minutos."
+        else -> failure.message
+      }
+    return DeviceApiException(message, httpCode = failure.httpCode, errorCode = failure.errorCode)
+  }
+
+  private enum class DeviceOperation {
+    REGISTER,
+    STATUS,
+    RECOVER,
   }
 
   private fun parseBankStatementParsers(body: String): List<BankStatementParserInfo> {
