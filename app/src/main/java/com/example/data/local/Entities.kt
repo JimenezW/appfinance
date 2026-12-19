@@ -148,6 +148,22 @@ object SyncStatus {
   const val FAILED = "FAILED"
 }
 
+/** Mirrors backend `status` enum for the /api/v1/devices endpoints plus a local-only UNREGISTERED state. */
+object DeviceStatus {
+  const val UNREGISTERED = "UNREGISTERED"
+  const val ACTIVE = "ACTIVE"
+  const val PENDING_APPROVAL = "PENDING_APPROVAL"
+  const val REVOKED = "REVOKED"
+
+  fun normalize(raw: String?): String =
+    when (raw?.trim()?.uppercase()) {
+      ACTIVE -> ACTIVE
+      PENDING_APPROVAL -> PENDING_APPROVAL
+      REVOKED -> REVOKED
+      else -> UNREGISTERED
+    }
+}
+
 object SyncEntityTypes {
   const val TRANSACTION = "TRANSACTION"
   const val CLASSIFICATION = "CLASSIFICATION"
@@ -282,6 +298,14 @@ data class SyncSettingsEntity(
   val lastPullSuccessMillis: Long = 0L,
   val nextAllowedAttemptMillis: Long = 0L,
   val consecutiveFailures: Int = 0,
+  // --- Explicit device registration (POST /api/v1/devices/register | recover, GET /devices/me) ---
+  // NOTE: recoveryCode is never persisted; it is shown to the user only once.
+  val ownerId: String? = null,
+  val recoveryAlias: String? = null,
+  val hasRecoveryConfigured: Boolean = false,
+  val deviceStatus: String = DeviceStatus.UNREGISTERED,
+  val enrolledAtMillis: Long? = null,
+  val lastStatusCheckMillis: Long? = null,
 ) {
   companion object {
     val DEFAULT_API_BASE_URL: String

@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
       BudgetEntity::class,
       BudgetItemEntity::class,
     ],
-  version = 6,
+  version = 7,
   exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -613,6 +613,32 @@ abstract class AppDatabase : RoomDatabase() {
         }
       }
 
+    val MIGRATION_6_7: Migration =
+      object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+          db.execSQL("ALTER TABLE sync_settings ADD COLUMN ownerId TEXT")
+          db.execSQL("ALTER TABLE sync_settings ADD COLUMN recoveryAlias TEXT")
+          db.execSQL(
+            "ALTER TABLE sync_settings ADD COLUMN hasRecoveryConfigured INTEGER NOT NULL DEFAULT 0"
+          )
+          db.execSQL(
+            "ALTER TABLE sync_settings ADD COLUMN deviceStatus TEXT NOT NULL DEFAULT 'UNREGISTERED'"
+          )
+          db.execSQL("ALTER TABLE sync_settings ADD COLUMN enrolledAtMillis INTEGER")
+          db.execSQL("ALTER TABLE sync_settings ADD COLUMN lastStatusCheckMillis INTEGER")
+          // Devices already enrolled implicitly via TOFU keep working as ACTIVE (or REVOKED).
+          db.execSQL(
+            """
+            UPDATE sync_settings SET deviceStatus = CASE
+              WHEN isDeviceRevoked = 1 THEN 'REVOKED'
+              WHEN isDeviceEnrolled = 1 THEN 'ACTIVE'
+              ELSE 'UNREGISTERED'
+            END
+            """.trimIndent()
+          )
+        }
+      }
+
     fun getInstance(context: Context): AppDatabase {
       return INSTANCE
         ?: synchronized(this) {
@@ -628,6 +654,7 @@ abstract class AppDatabase : RoomDatabase() {
                 MIGRATION_3_4,
                 MIGRATION_4_5,
                 MIGRATION_5_6,
+                MIGRATION_6_7,
               )
               .addCallback(
                 object : Callback() {

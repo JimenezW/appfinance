@@ -145,6 +145,14 @@ object SyncUrlHelper {
 
   fun bankStatementsUploadUrl(rawUrl: String): String =
     "${normalizeBaseUrl(rawUrl)}/api/v1/bank-statements/upload"
+
+  fun deviceRegisterUrl(rawUrl: String): String =
+    "${normalizeBaseUrl(rawUrl)}/api/v1/devices/register"
+
+  fun deviceMeUrl(rawUrl: String): String = "${normalizeBaseUrl(rawUrl)}/api/v1/devices/me"
+
+  fun deviceRecoverUrl(rawUrl: String): String =
+    "${normalizeBaseUrl(rawUrl)}/api/v1/devices/recover"
 }
 
 class OkHttpSyncTransport(

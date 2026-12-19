@@ -63,6 +63,7 @@ import com.example.data.local.TransactionTypes
 import com.example.data.security.BiometricLockHelper
 import com.example.ui.AdminSubSection
 import com.example.ui.BankStatementsUiState
+import com.example.ui.DeviceRegistrationUiState
 import com.example.ui.FinanceUiState
 import com.example.ui.theme.LocalFinanceColors
 
@@ -106,6 +107,17 @@ fun AdminScreen(
     strictReconciliation: Boolean,
     onCompleted: () -> Unit,
   ) -> Unit = { _, _, _, _, _, _, _ -> },
+  deviceRegistrationState: DeviceRegistrationUiState = DeviceRegistrationUiState(),
+  onRegisterDevice: (deviceLabel: String, recoveryAlias: String, enrollmentToken: String) -> Unit =
+    { _, _, _ -> },
+  onRefreshDeviceStatus: () -> Unit = {},
+  onRecoverDevice: (
+    recoveryAlias: String,
+    recoveryCode: String,
+    deviceLabel: String,
+    revokePreviousDevices: Boolean,
+  ) -> Unit = { _, _, _, _ -> },
+  onDismissRecoveryCode: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   if (state.adminSubSection != AdminSubSection.HUB) {
@@ -186,6 +198,11 @@ fun AdminScreen(
         onGenerateJson = onGenerateJson,
         onResetAllData = onResetAllData,
         onNotify = onNotify,
+        deviceRegistrationState = deviceRegistrationState,
+        onRegisterDevice = onRegisterDevice,
+        onRefreshDeviceStatus = onRefreshDeviceStatus,
+        onRecoverDevice = onRecoverDevice,
+        onDismissRecoveryCode = onDismissRecoveryCode,
         modifier = modifier,
       )
   }
