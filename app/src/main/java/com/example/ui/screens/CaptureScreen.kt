@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -47,9 +48,11 @@ import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -124,6 +127,13 @@ fun CaptureScreen(
   onTogglePinDetail: (String) -> Unit = {},
   onTogglePinAccount: (String) -> Unit = {},
   onTogglePinMerchant: (String) -> Unit = {},
+  onToggleCreditPaymentMode: (Boolean) -> Unit = {},
+  onSelectTargetCreditAccount: (String) -> Unit = {},
+  onSelectPaymentMode: (String) -> Unit = {},
+  onInstallmentsTotalChange: (String) -> Unit = {},
+  onGracePeriodsChange: (String) -> Unit = {},
+  onTotalPayableChange: (String) -> Unit = {},
+  onSelectReconcilesGapId: (String?) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var showDatePicker by remember { mutableStateOf(false) }
@@ -189,31 +199,71 @@ fun CaptureScreen(
           }
           TypeSegmentedControl(
             selectedType = state.capture.typeId,
-            onSelectType = onSelectType,
+            onSelectType = {
+              if (state.capture.isCreditPaymentMode) onToggleCreditPaymentMode(false)
+              onSelectType(it)
+            },
           )
+          if (state.creditAccounts.isNotEmpty()) {
+            CreditPaymentModeToggleRow(
+              isCreditPaymentMode = state.capture.isCreditPaymentMode,
+              onToggle = onToggleCreditPaymentMode,
+            )
+          }
           DateAndFiscalPeriodRow(
             epochDay = state.capture.operationEpochDay,
             fiscalLabel = state.capture.fiscalPeriod.label,
             isCutoff = state.capture.isCutoffApplied,
             onOpenDatePicker = { showDatePicker = true },
           )
-          CascadingClassificationsAndDetails(
-            state = state,
-            onSelectClassification = onSelectClassification,
-            onSelectDetail = onSelectDetail,
-            onOpenClassificationPicker = { showClassificationSheet = true },
-            onOpenDetailPicker = { showDetailSheet = true },
-            onApplyIncomeShortcut = onApplyIncomeShortcut,
-          )
-          AccountSelectorStrip(
-            accounts = state.activeAccounts,
-            selectedAccountId = state.effectiveAccountId,
-            isIncome = TransactionTypes.isIncome(state.capture.typeId),
-            balanceForAccount = { state.captureAccountBalanceCents(it) },
-            onSelectAccount = onSelectAccount,
-            onOpenAccountPicker = { showAccountSheet = true },
-            onOpenAccountsAdmin = onOpenAccountsAdmin,
-          )
+          if (state.capture.isCreditPaymentMode) {
+            CreditPaymentTargetSection(
+              sourceAccounts = state.nonCreditAccounts,
+              selectedSourceId = state.effectiveAccountId,
+              creditAccounts = state.creditAccounts,
+              selectedTargetCreditId = state.capture.targetCreditAccountId,
+              balanceForAccount = { state.captureAccountBalanceCents(it) },
+              onSelectSourceAccount = onSelectAccount,
+              onSelectTargetCreditAccount = onSelectTargetCreditAccount,
+              onOpenAccountsAdmin = onOpenAccountsAdmin,
+            )
+          } else {
+            CascadingClassificationsAndDetails(
+              state = state,
+              onSelectClassification = onSelectClassification,
+              onSelectDetail = onSelectDetail,
+              onOpenClassificationPicker = { showClassificationSheet = true },
+              onOpenDetailPicker = { showDetailSheet = true },
+              onApplyIncomeShortcut = onApplyIncomeShortcut,
+            )
+            AccountSelectorStrip(
+              accounts = state.eligibleCaptureAccounts,
+              selectedAccountId = state.effectiveAccountId,
+              isIncome = TransactionTypes.isIncome(state.capture.typeId),
+              balanceForAccount = { state.captureAccountBalanceCents(it) },
+              onSelectAccount = onSelectAccount,
+              onOpenAccountPicker = { showAccountSheet = true },
+              onOpenAccountsAdmin = onOpenAccountsAdmin,
+            )
+            if (state.isReconciliationCapture) {
+              ReconciliationPreviewCard(state = state)
+            } else {
+              CreditPurchaseOptionsSection(
+                state = state,
+                onSelectPaymentMode = onSelectPaymentMode,
+                onInstallmentsTotalChange = onInstallmentsTotalChange,
+                onGracePeriodsChange = onGracePeriodsChange,
+                onTotalPayableChange = onTotalPayableChange,
+              )
+              if (state.compatibleOpenReconciliations.isNotEmpty()) {
+                RetroactiveGapExplainBanner(
+                  reconciliations = state.compatibleOpenReconciliations,
+                  selectedGapId = state.capture.selectedReconcilesGapId,
+                  onSelectGapId = onSelectReconcilesGapId,
+                )
+              }
+            }
+          }
           MerchantAndNoteBar(
             isIncome = TransactionTypes.isIncome(state.capture.typeId),
             merchantName = state.capture.merchantName,
@@ -292,8 +342,17 @@ fun CaptureScreen(
 
           TypeSegmentedControl(
             selectedType = state.capture.typeId,
-            onSelectType = onSelectType,
+            onSelectType = {
+              if (state.capture.isCreditPaymentMode) onToggleCreditPaymentMode(false)
+              onSelectType(it)
+            },
           )
+          if (state.creditAccounts.isNotEmpty()) {
+            CreditPaymentModeToggleRow(
+              isCreditPaymentMode = state.capture.isCreditPaymentMode,
+              onToggle = onToggleCreditPaymentMode,
+            )
+          }
 
           AmountDisplayCard(
             typeId = state.capture.typeId,
@@ -311,24 +370,56 @@ fun CaptureScreen(
             onOpenDatePicker = { showDatePicker = true },
           )
 
-          CascadingClassificationsAndDetails(
-            state = state,
-            onSelectClassification = onSelectClassification,
-            onSelectDetail = onSelectDetail,
-            onOpenClassificationPicker = { showClassificationSheet = true },
-            onOpenDetailPicker = { showDetailSheet = true },
-            onApplyIncomeShortcut = onApplyIncomeShortcut,
-          )
+          if (state.capture.isCreditPaymentMode) {
+            CreditPaymentTargetSection(
+              sourceAccounts = state.nonCreditAccounts,
+              selectedSourceId = state.effectiveAccountId,
+              creditAccounts = state.creditAccounts,
+              selectedTargetCreditId = state.capture.targetCreditAccountId,
+              balanceForAccount = { state.captureAccountBalanceCents(it) },
+              onSelectSourceAccount = onSelectAccount,
+              onSelectTargetCreditAccount = onSelectTargetCreditAccount,
+              onOpenAccountsAdmin = onOpenAccountsAdmin,
+            )
+          } else {
+            CascadingClassificationsAndDetails(
+              state = state,
+              onSelectClassification = onSelectClassification,
+              onSelectDetail = onSelectDetail,
+              onOpenClassificationPicker = { showClassificationSheet = true },
+              onOpenDetailPicker = { showDetailSheet = true },
+              onApplyIncomeShortcut = onApplyIncomeShortcut,
+            )
 
-          AccountSelectorStrip(
-            accounts = state.activeAccounts,
-            selectedAccountId = state.effectiveAccountId,
-            isIncome = TransactionTypes.isIncome(state.capture.typeId),
-            balanceForAccount = { state.captureAccountBalanceCents(it) },
-            onSelectAccount = onSelectAccount,
-            onOpenAccountPicker = { showAccountSheet = true },
-            onOpenAccountsAdmin = onOpenAccountsAdmin,
-          )
+            AccountSelectorStrip(
+              accounts = state.eligibleCaptureAccounts,
+              selectedAccountId = state.effectiveAccountId,
+              isIncome = TransactionTypes.isIncome(state.capture.typeId),
+              balanceForAccount = { state.captureAccountBalanceCents(it) },
+              onSelectAccount = onSelectAccount,
+              onOpenAccountPicker = { showAccountSheet = true },
+              onOpenAccountsAdmin = onOpenAccountsAdmin,
+            )
+
+            if (state.isReconciliationCapture) {
+              ReconciliationPreviewCard(state = state)
+            } else {
+              CreditPurchaseOptionsSection(
+                state = state,
+                onSelectPaymentMode = onSelectPaymentMode,
+                onInstallmentsTotalChange = onInstallmentsTotalChange,
+                onGracePeriodsChange = onGracePeriodsChange,
+                onTotalPayableChange = onTotalPayableChange,
+              )
+              if (state.compatibleOpenReconciliations.isNotEmpty()) {
+                RetroactiveGapExplainBanner(
+                  reconciliations = state.compatibleOpenReconciliations,
+                  selectedGapId = state.capture.selectedReconcilesGapId,
+                  onSelectGapId = onSelectReconcilesGapId,
+                )
+              }
+            }
+          }
 
           MerchantAndNoteBar(
             isIncome = TransactionTypes.isIncome(state.capture.typeId),
@@ -1661,6 +1752,350 @@ private fun CaptureBudgetImpactBanner(
           color = textColor.copy(alpha = 0.85f),
         )
       }
+    }
+  }
+}
+
+@Composable
+private fun CreditPaymentModeToggleRow(
+  isCreditPaymentMode: Boolean,
+  onToggle: (Boolean) -> Unit,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    FilterChip(
+      selected = isCreditPaymentMode,
+      onClick = { onToggle(!isCreditPaymentMode) },
+      label = {
+        Text(
+          if (isCreditPaymentMode) "Modo: Pago a Crédito (activo)"
+          else "Pagar Tarjeta / Préstamo",
+          style = MaterialTheme.typography.labelMedium,
+          fontWeight = FontWeight.SemiBold,
+        )
+      },
+      leadingIcon = {
+        Icon(
+          imageVector = Icons.Rounded.CreditCard,
+          contentDescription = null,
+          modifier = Modifier.size(16.dp),
+        )
+      },
+    )
+  }
+}
+
+@Composable
+private fun CreditPaymentTargetSection(
+  sourceAccounts: List<AccountEntity>,
+  selectedSourceId: String?,
+  creditAccounts: List<AccountEntity>,
+  selectedTargetCreditId: String?,
+  balanceForAccount: (String) -> Long,
+  onSelectSourceAccount: (String) -> Unit,
+  onSelectTargetCreditAccount: (String) -> Unit,
+  onOpenAccountsAdmin: () -> Unit,
+) {
+  val financeColors = LocalFinanceColors.current
+  Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Text(
+      "Cuenta origen (Liquidez)",
+      style = MaterialTheme.typography.labelMedium,
+      fontWeight = FontWeight.SemiBold,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      items(sourceAccounts, key = { it.id }) { acc ->
+        val selected = acc.id == selectedSourceId
+        FilterChip(
+          selected = selected,
+          onClick = { onSelectSourceAccount(acc.id) },
+          label = {
+            Text(
+              "${acc.shortLabel} (${FiscalPeriodCalculator.formatMxn(acc.balanceCents)})",
+              maxLines = 1,
+            )
+          },
+        )
+      }
+    }
+
+    Text(
+      "Cuenta crédito destino",
+      style = MaterialTheme.typography.labelMedium,
+      fontWeight = FontWeight.SemiBold,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      items(creditAccounts, key = { it.id }) { acc ->
+        val selected = acc.id == selectedTargetCreditId
+        val debt = com.example.domain.CreditAndReconciliationRules.debtCents(acc)
+        FilterChip(
+          selected = selected,
+          onClick = { onSelectTargetCreditAccount(acc.id) },
+          label = {
+            Text(
+              "${acc.shortLabel} (Deuda ${FiscalPeriodCalculator.formatMxn(debt)})",
+              maxLines = 1,
+            )
+          },
+        )
+      }
+      item {
+        AssistChip(
+          onClick = onOpenAccountsAdmin,
+          label = { Text("Cuentas") },
+        )
+      }
+    }
+
+    Surface(
+      shape = RoundedCornerShape(12.dp),
+      color = financeColors.periodContainer,
+      border = BorderStroke(1.dp, financeColors.periodAccent.copy(alpha = 0.4f)),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Text(
+        text = "Abono / liquidación de crédito: reduce la liquidez en la cuenta origen y restaura el disponible en la cuenta destino. No cuenta como gasto operativo ni consume presupuesto.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(10.dp),
+      )
+    }
+  }
+}
+
+@Composable
+private fun CreditPurchaseOptionsSection(
+  state: FinanceUiState,
+  onSelectPaymentMode: (String) -> Unit,
+  onInstallmentsTotalChange: (String) -> Unit,
+  onGracePeriodsChange: (String) -> Unit,
+  onTotalPayableChange: (String) -> Unit,
+) {
+  val account = state.effectiveAccountId?.let { state.accountsById[it] } ?: return
+  if (!account.effectiveIsCredit) return
+
+  val financeColors = LocalFinanceColors.current
+  val isIncome = TransactionTypes.isIncome(state.capture.typeId)
+  val isLoan =
+    account.creditSubtype.equals(com.example.data.local.CreditSubtypes.LOAN, ignoreCase = true)
+
+  if (isIncome || isLoan) {
+    Surface(
+      shape = RoundedCornerShape(12.dp),
+      color = MaterialTheme.colorScheme.errorContainer,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Text(
+        text =
+          if (isIncome) "No se permiten ingresos directos en cuentas de crédito. Usa 'Pagar Tarjeta / Préstamo'."
+          else "Las cuentas tipo Préstamo no permiten gastos de consumo directos.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.padding(10.dp),
+      )
+    }
+    return
+  }
+
+  val mode = state.capture.paymentMode
+  val amountCents = state.capture.amountCents
+  val overLimit = amountCents > account.balanceCents && amountCents > 0L
+
+  Surface(
+    shape = RoundedCornerShape(14.dp),
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      modifier = Modifier.padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Text(
+        text = "Modalidad de cargo en ${account.shortLabel} (Disp: ${FiscalPeriodCalculator.formatMxn(account.balanceCents)})",
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.SemiBold,
+      )
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(
+          com.example.data.local.PaymentModes.NORMAL to "Normal",
+          com.example.data.local.PaymentModes.MSI to "MSI",
+          com.example.data.local.PaymentModes.DEFERRED to "Diferido",
+        ).forEach { (code, label) ->
+          FilterChip(
+            selected = mode.equals(code, ignoreCase = true),
+            onClick = { onSelectPaymentMode(code) },
+            label = { Text(label) },
+          )
+        }
+      }
+
+      if (mode != com.example.data.local.PaymentModes.NORMAL) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = state.capture.installmentsTotalInput,
+            onValueChange = onInstallmentsTotalChange,
+            label = { Text("Meses (2-120)") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+          )
+          if (mode == com.example.data.local.PaymentModes.DEFERRED) {
+            OutlinedTextField(
+              value = state.capture.gracePeriodsInput,
+              onValueChange = onGracePeriodsChange,
+              label = { Text("Gracia (meses)") },
+              singleLine = true,
+              modifier = Modifier.weight(1f),
+            )
+          }
+        }
+        if (mode == com.example.data.local.PaymentModes.DEFERRED) {
+          OutlinedTextField(
+            value = state.capture.totalPayableInput,
+            onValueChange = onTotalPayableChange,
+            label = { Text("Total con intereses (opcional)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+        val n = state.capture.installmentsTotal ?: 0
+        if (n >= 2 && amountCents > 0L) {
+          val total =
+            if (mode == com.example.data.local.PaymentModes.DEFERRED) {
+              (state.capture.totalPayableCents ?: amountCents).coerceAtLeast(amountCents)
+            } else amountCents
+          val monthly = total / n
+          Text(
+            text = "Cuota estimada: ${FiscalPeriodCalculator.formatMxn(monthly)} / mes ($n pagos)",
+            style = MaterialTheme.typography.bodySmall,
+            color = financeColors.periodAccent,
+            fontWeight = FontWeight.Medium,
+          )
+        }
+      }
+
+      if (overLimit) {
+        Text(
+          text = "⚠ El monto supera el crédito disponible actual (${FiscalPeriodCalculator.formatMxn(account.balanceCents)}).",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.error,
+          fontWeight = FontWeight.Medium,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun ReconciliationPreviewCard(state: FinanceUiState) {
+  val account = state.effectiveAccountId?.let { state.accountsById[it] } ?: return
+  val financeColors = LocalFinanceColors.current
+  val appBalanceCents = account.balanceCents
+  val declaredCents = state.capture.amountCents
+  val diffCents = declaredCents - appBalanceCents
+
+  val (diffLabel, diffColor) =
+    when {
+      diffCents < 0L ->
+        "Faltante: -${FiscalPeriodCalculator.formatMxn(kotlin.math.abs(diffCents))} (Gasto no rastreado)" to
+          financeColors.expenseAccent
+      diffCents > 0L ->
+        "Sobrante: +${FiscalPeriodCalculator.formatMxn(diffCents)}" to financeColors.incomeAccent
+      else -> "Cuadrado exacto ($0.00)" to financeColors.periodAccent
+    }
+
+  Surface(
+    shape = RoundedCornerShape(14.dp),
+    color = financeColors.periodContainer.copy(alpha = 0.45f),
+    border = BorderStroke(1.dp, financeColors.periodAccent.copy(alpha = 0.45f)),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      modifier = Modifier.padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Text(
+        text = "Arqueo • Saldo real actual disponible (acepta $0.00)",
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Bold,
+        color = financeColors.periodAccent,
+      )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text("Saldo en app:", style = MaterialTheme.typography.bodySmall)
+        Text(
+          FiscalPeriodCalculator.formatMxn(appBalanceCents),
+          style = MaterialTheme.typography.bodySmall,
+          fontWeight = FontWeight.SemiBold,
+        )
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text("Saldo real capturado:", style = MaterialTheme.typography.bodySmall)
+        Text(
+          FiscalPeriodCalculator.formatMxn(declaredCents),
+          style = MaterialTheme.typography.bodySmall,
+          fontWeight = FontWeight.SemiBold,
+        )
+      }
+      Text(
+        text = diffLabel,
+        style = MaterialTheme.typography.bodySmall,
+        fontWeight = FontWeight.Bold,
+        color = diffColor,
+      )
+    }
+  }
+}
+
+@Composable
+private fun RetroactiveGapExplainBanner(
+  reconciliations: List<com.example.data.local.AccountReconciliationEntity>,
+  selectedGapId: String?,
+  onSelectGapId: (String?) -> Unit,
+) {
+  val first = reconciliations.firstOrNull() ?: return
+  val financeColors = LocalFinanceColors.current
+  val isSelected = selectedGapId == first.id
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = if (isSelected) financeColors.periodContainer else financeColors.pendingContainer,
+    border =
+      BorderStroke(
+        1.dp,
+        if (isSelected) financeColors.periodAccent else financeColors.pendingAccent.copy(alpha = 0.5f),
+      ),
+    modifier = Modifier.fillMaxWidth().clickable {
+      onSelectGapId(if (isSelected) null else first.id)
+    },
+  ) {
+    Column(
+      modifier = Modifier.padding(10.dp),
+      verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      Text(
+        text =
+          if (isSelected) "✓ Se descontará del ajuste pendiente (${FiscalPeriodCalculator.formatMxn(first.remainingUnexplainedCents)})"
+          else "Tienes un ajuste pendiente de explicar por ${FiscalPeriodCalculator.formatMxn(first.remainingUnexplainedCents)}",
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.SemiBold,
+      )
+      Text(
+        text =
+          if (isSelected) "Toca para cancelar. El saldo actual de la cuenta no volverá a restarse."
+          else "Toca aquí para vincular este movimiento sin volver a alterar el saldo actual.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
     }
   }
 }

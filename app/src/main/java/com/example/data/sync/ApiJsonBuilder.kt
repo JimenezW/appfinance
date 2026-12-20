@@ -1,6 +1,7 @@
 package com.example.data.sync
 
 import com.example.data.local.AccountEntity
+import com.example.data.local.AccountReconciliationEntity
 import com.example.data.local.ClassificationEntity
 import com.example.data.local.DetailItemEntity
 import com.example.data.local.FinanceTransactionEntity
@@ -10,6 +11,7 @@ import com.example.data.local.SyncEntityTypes
 import com.example.data.local.SyncOperations
 import com.example.data.local.SyncQueueItemEntity
 import com.example.data.local.SyncStatus
+import com.example.data.local.TransactionKinds
 import com.example.data.local.TransactionTypeEntity
 import com.example.data.local.TransactionTypes
 import com.example.domain.FiscalPeriodCalculator
@@ -25,6 +27,7 @@ data class SyncBatchPayload(
   val includedQueueIds: List<Long>,
   val includedTransactionIds: List<String>,
   val totalItems: Int,
+  val includedReconciliationIds: List<String> = emptyList(),
 )
 
 object ApiJsonBuilder {
@@ -80,6 +83,11 @@ object ApiJsonBuilder {
       put("isActive", account.isActive)
       put("isPinned", account.isPinned)
       put("default", account.isDefault)
+      put("isCredit", account.effectiveIsCredit)
+      put("creditSubtype", account.creditSubtype ?: JSONObject.NULL)
+      put("creditLimitCents", account.creditLimitCents ?: JSONObject.NULL)
+      put("cutoffDay", account.cutoffDay ?: JSONObject.NULL)
+      put("paymentDueDay", account.paymentDueDay ?: JSONObject.NULL)
     }
 
   fun merchantToJson(merchant: MerchantEntity): JSONObject =
@@ -109,6 +117,32 @@ object ApiJsonBuilder {
       put("lastConfirmedPeriodKey", rule.lastConfirmedPeriodKey ?: JSONObject.NULL)
       put("snoozedUntilEpochDay", rule.snoozedUntilEpochDay ?: JSONObject.NULL)
       put("default", rule.isDefault)
+      put("ruleKind", rule.ruleKind)
+      put("installmentPlanId", rule.installmentPlanId ?: JSONObject.NULL)
+      put("totalInstallments", rule.totalInstallments ?: JSONObject.NULL)
+      put("executedInstallments", rule.executedInstallments)
+      put("startFiscalPeriodKey", rule.startFiscalPeriodKey ?: JSONObject.NULL)
+      put("autoExecute", rule.autoExecute)
+    }
+
+  fun reconciliationToJson(rec: AccountReconciliationEntity): JSONObject =
+    JSONObject().apply {
+      put("id", rec.id)
+      put("idempotencyKey", rec.id)
+      put("accountId", rec.accountId)
+      put("reconciliationKind", rec.reconciliationKind)
+      put("operationEpochDay", rec.operationEpochDay)
+      put("operationDate", FiscalPeriodCalculator.formatShortDate(rec.operationEpochDay))
+      put("fiscalPeriodKey", rec.fiscalPeriodKey)
+      put("previousBalanceCents", rec.previousBalanceCents)
+      put("expectedPreviousBalanceCents", rec.previousBalanceCents)
+      put("declaredBalanceCents", rec.declaredBalanceCents)
+      put("discrepancyCents", rec.discrepancyCents)
+      put("absDiscrepancyCents", rec.absDiscrepancyCents)
+      put("explainedCents", rec.explainedCents)
+      put("remainingUnexplainedCents", rec.remainingUnexplainedCents)
+      put("status", rec.status)
+      put("adjustmentTransactionId", rec.adjustmentTransactionId ?: JSONObject.NULL)
     }
 
   fun budgetToJson(budget: com.example.data.local.BudgetEntity): JSONObject =
@@ -171,6 +205,19 @@ object ApiJsonBuilder {
       put("syncStatus", tx.syncStatus)
       put("syncedAtMillis", tx.syncedAtMillis ?: JSONObject.NULL)
       put("default", tx.isDefault)
+      put("transactionKind", tx.transactionKind)
+      put("targetAccountId", tx.targetAccountId ?: JSONObject.NULL)
+      put("paymentMode", tx.paymentMode ?: JSONObject.NULL)
+      put("installmentsTotal", tx.installmentsTotal ?: JSONObject.NULL)
+      put("gracePeriods", tx.gracePeriods ?: JSONObject.NULL)
+      put("totalPayableCents", tx.totalPayableCents ?: JSONObject.NULL)
+      put("installmentPlanId", tx.installmentPlanId ?: JSONObject.NULL)
+      put("installmentNumber", tx.installmentNumber ?: JSONObject.NULL)
+      put("isLineReserveOnly", tx.isLineReserveOnly)
+      put("principalPortionCents", tx.principalPortionCents ?: JSONObject.NULL)
+      put("interestPortionCents", tx.interestPortionCents ?: JSONObject.NULL)
+      put("reconciliationId", tx.reconciliationId ?: JSONObject.NULL)
+      put("reconcilesGapId", tx.reconcilesGapId ?: JSONObject.NULL)
     }
 
   /**
@@ -338,6 +385,9 @@ object ApiJsonBuilder {
     val seenDeletedTxIds = mutableSetOf<String>()
     val seenAdminKey = mutableSetOf<String>()
 
+    val reconciliationsArray = JSONArray()
+    val includedReconciliationIds = mutableSetOf<String>()
+
     val deletedTxIds =
       pendingQueueItems
         .filter {
@@ -357,6 +407,13 @@ object ApiJsonBuilder {
         put("merchantName", tx.merchantName ?: JSONObject.NULL)
         put("amountCents", tx.amountCents)
         put("note", tx.note ?: JSONObject.NULL)
+        put("transactionKind", tx.transactionKind)
+        if (!tx.targetAccountId.isNullOrBlank()) put("targetAccountId", tx.targetAccountId)
+        if (!tx.paymentMode.isNullOrBlank()) put("paymentMode", tx.paymentMode)
+        if (tx.installmentsTotal != null) put("installmentsTotal", tx.installmentsTotal)
+        if (tx.gracePeriods != null) put("gracePeriods", tx.gracePeriods)
+        if (tx.totalPayableCents != null) put("totalPayableCents", tx.totalPayableCents)
+        if (!tx.reconcilesGapId.isNullOrBlank()) put("reconcilesGapId", tx.reconcilesGapId)
       }
 
     // 1. Add all unsynced transactions directly from the database (latest state)
@@ -369,6 +426,9 @@ object ApiJsonBuilder {
 
     fun optNullableNonNegLong(obj: JSONObject, key: String): Any =
       if (obj.isNull(key) || !obj.has(key)) JSONObject.NULL else obj.optLong(key, 0L).coerceAtLeast(0L)
+
+    fun optNullablePositiveInt(obj: JSONObject, key: String): Any =
+      if (obj.isNull(key) || !obj.has(key)) JSONObject.NULL else obj.optInt(key, 1).coerceAtLeast(1)
 
     fun optNullableString(obj: JSONObject, key: String): Any =
       if (obj.isNull(key) || !obj.has(key)) JSONObject.NULL else obj.optString(key)
@@ -408,16 +468,26 @@ object ApiJsonBuilder {
 
     fun sanitizeAccountForSync(parsed: JSONObject, fallbackId: String): JSONObject =
       JSONObject().apply {
+        val accountKind = parsed.optString("accountKind", "DEBIT")
+        val isCredit =
+          parsed.optBoolean("isCredit", false) || accountKind.equals("CREDIT", ignoreCase = true)
         put("id", parsed.optString("id", fallbackId))
         put("name", parsed.optString("name"))
         put("shortLabel", parsed.optString("shortLabel", parsed.optString("name")))
-        put("accountKind", parsed.optString("accountKind", "DEBIT"))
+        put("accountKind", accountKind)
         put("balanceCents", parsed.optLong("balanceCents", 0L))
         put("currency", parsed.optString("currency", "MXN").ifBlank { "MXN" })
         put("sortOrder", parsed.optInt("sortOrder", 0).coerceAtLeast(0))
         put("isActive", parsed.optBoolean("isActive", true))
         put("isPinned", parsed.optBoolean("isPinned", false))
         put("default", parsed.optBoolean("default", false))
+        put("isCredit", isCredit)
+        if (isCredit) {
+          put("creditSubtype", optNullableString(parsed, "creditSubtype"))
+          put("creditLimitCents", optNullableNonNegLong(parsed, "creditLimitCents"))
+          put("cutoffDay", optNullablePositiveInt(parsed, "cutoffDay"))
+          put("paymentDueDay", optNullablePositiveInt(parsed, "paymentDueDay"))
+        }
       }
 
     fun sanitizeScheduledRuleForSync(parsed: JSONObject, fallbackId: String): JSONObject =
@@ -436,6 +506,12 @@ object ApiJsonBuilder {
         put("lastConfirmedPeriodKey", optNullableString(parsed, "lastConfirmedPeriodKey"))
         put("snoozedUntilEpochDay", optNullableNonNegLong(parsed, "snoozedUntilEpochDay"))
         put("default", parsed.optBoolean("default", false))
+        put("ruleKind", parsed.optString("ruleKind", "RECURRING"))
+        put("installmentPlanId", optNullableString(parsed, "installmentPlanId"))
+        put("totalInstallments", optNullablePositiveInt(parsed, "totalInstallments"))
+        put("executedInstallments", parsed.optInt("executedInstallments", 0).coerceAtLeast(0))
+        put("startFiscalPeriodKey", optNullableString(parsed, "startFiscalPeriodKey"))
+        put("autoExecute", parsed.optBoolean("autoExecute", false))
       }
 
     fun sanitizeBudgetForSync(parsed: JSONObject, fallbackId: String): JSONObject =
@@ -467,7 +543,25 @@ object ApiJsonBuilder {
         put("default", parsed.optBoolean("default", false))
       }
 
-    // 2. Process queued transaction deletes and queued admin changes (latest per entity)
+    fun sanitizeReconciliationForSync(parsed: JSONObject, fallbackId: String): JSONObject =
+      JSONObject().apply {
+        val recId = parsed.optString("id", fallbackId)
+        put("id", recId)
+        put("idempotencyKey", parsed.optString("idempotencyKey", recId))
+        put("accountId", parsed.optString("accountId"))
+        put("reconciliationKind", parsed.optString("reconciliationKind", "CASH"))
+        put("declaredBalanceCents", parsed.optLong("declaredBalanceCents", 0L).coerceAtLeast(0L))
+        put(
+          "expectedPreviousBalanceCents",
+          parsed.optLong(
+            "expectedPreviousBalanceCents",
+            parsed.optLong("previousBalanceCents", 0L),
+          ),
+        )
+        put("operationDate", parsed.optString("operationDate"))
+      }
+
+    // 2. Process queued transaction deletes, reconciliations, and queued admin changes (latest per entity)
     pendingQueueItems.asReversed().forEach { item ->
       if (item.entityType == SyncEntityTypes.TRANSACTION) {
         if (item.operation == SyncOperations.DELETE) {
@@ -489,8 +583,34 @@ object ApiJsonBuilder {
                 put("merchantName", if (parsed.isNull("merchantName")) JSONObject.NULL else parsed.opt("merchantName"))
                 put("amountCents", parsed.optLong("amountCents"))
                 put("note", if (parsed.isNull("note")) JSONObject.NULL else parsed.opt("note"))
+                put("transactionKind", parsed.optString("transactionKind", TransactionKinds.STANDARD))
+                if (!parsed.isNull("targetAccountId") && parsed.optString("targetAccountId").isNotBlank()) {
+                  put("targetAccountId", parsed.optString("targetAccountId"))
+                }
+                if (!parsed.isNull("paymentMode") && parsed.optString("paymentMode").isNotBlank()) {
+                  put("paymentMode", parsed.optString("paymentMode"))
+                }
+                if (!parsed.isNull("installmentsTotal") && parsed.has("installmentsTotal")) {
+                  put("installmentsTotal", parsed.optInt("installmentsTotal"))
+                }
+                if (!parsed.isNull("gracePeriods") && parsed.has("gracePeriods")) {
+                  put("gracePeriods", parsed.optInt("gracePeriods"))
+                }
+                if (!parsed.isNull("totalPayableCents") && parsed.has("totalPayableCents")) {
+                  put("totalPayableCents", parsed.optLong("totalPayableCents"))
+                }
+                if (!parsed.isNull("reconcilesGapId") && parsed.optString("reconcilesGapId").isNotBlank()) {
+                  put("reconcilesGapId", parsed.optString("reconcilesGapId"))
+                }
               }
             )
+          }
+        }
+      } else if (item.entityType == SyncEntityTypes.RECONCILIATION) {
+        if (item.operation == SyncOperations.UPSERT && includedReconciliationIds.add(item.entityId)) {
+          val parsed = runCatching { JSONObject(item.payloadJson) }.getOrNull()
+          if (parsed != null) {
+            reconciliationsArray.put(sanitizeReconciliationForSync(parsed, item.entityId))
           }
         }
       } else {
@@ -545,7 +665,8 @@ object ApiJsonBuilder {
         deletedBudgets.length() +
         deletedBudgetItems.length()
 
-    val totalItems = txUpsertsArray.length() + txDeletesArray.length() + adminCount
+    val totalItems =
+      txUpsertsArray.length() + txDeletesArray.length() + reconciliationsArray.length() + adminCount
     val root = JSONObject().apply {
       put("schemaVersion", SCHEMA_VERSION)
       put("exportType", "wifi_sync_batch")
@@ -577,6 +698,9 @@ object ApiJsonBuilder {
       )
       put("capturedTransactions", txUpsertsArray)
       put("deletedTransactions", txDeletesArray)
+      if (reconciliationsArray.length() > 0) {
+        put("reconciliations", reconciliationsArray)
+      }
     }
 
     return SyncBatchPayload(
@@ -584,6 +708,7 @@ object ApiJsonBuilder {
       includedQueueIds = includedQueueIds,
       includedTransactionIds = includedTxIds.toList(),
       totalItems = totalItems,
+      includedReconciliationIds = includedReconciliationIds.toList(),
     )
   }
 }

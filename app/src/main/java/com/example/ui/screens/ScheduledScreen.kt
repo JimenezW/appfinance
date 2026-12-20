@@ -177,11 +177,19 @@ fun ScheduledScreen(
       val accLabel = state.accountsById[rule.accountId]?.shortLabel ?: "Cuenta"
       val clsLabel = state.classificationsById[rule.classificationId]?.name ?: ""
       val isIncome = TransactionTypes.isIncome(rule.typeId)
+      val isInstallment =
+        rule.ruleKind == com.example.data.local.ScheduledRuleKinds.INSTALLMENT
       val scheduleText =
-        if (rule.isEndOfMonth) "Fin de mes" else "Día ${rule.dayOfMonth}"
+        if (isInstallment) {
+          "Cuota ${rule.executedInstallments}/${rule.totalInstallments ?: "?"}"
+        } else if (rule.isEndOfMonth) {
+          "Fin de mes"
+        } else {
+          "Día ${rule.dayOfMonth}"
+        }
 
       Surface(
-        onClick = { editingRule = rule },
+        onClick = { if (!isInstallment) editingRule = rule },
         modifier = Modifier.fillMaxWidth().testTag("scheduled_rule_${rule.id}"),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -194,7 +202,7 @@ fun ScheduledScreen(
         ) {
           Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
             Text(
-              text = rule.title,
+              text = if (isInstallment) "${rule.title} (Parcialidad)" else rule.title,
               style = MaterialTheme.typography.titleSmall,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,

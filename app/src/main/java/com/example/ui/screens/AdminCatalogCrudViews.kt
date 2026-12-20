@@ -2,7 +2,10 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -851,6 +854,22 @@ private fun AccountEditorDialog(
 ) {
   var name by remember { mutableStateOf(initial?.name ?: "") }
   var shortLabel by remember { mutableStateOf(initial?.shortLabel ?: "") }
+  var accountKind by remember {
+    mutableStateOf(initial?.accountKind ?: com.example.data.local.AccountKinds.DEBIT)
+  }
+  val isCredit = accountKind.equals(com.example.data.local.AccountKinds.CREDIT, ignoreCase = true) ||
+    (initial?.effectiveIsCredit == true)
+  var creditSubtype by remember {
+    mutableStateOf(initial?.creditSubtype ?: com.example.data.local.CreditSubtypes.REVOLVING_CARD)
+  }
+  var creditLimitText by remember {
+    mutableStateOf(
+      initial?.creditLimitCents?.let { "%.2f".format(java.util.Locale.US, it / 100.0) } ?: ""
+    )
+  }
+  var initialDebtText by remember { mutableStateOf("0.00") }
+  var cutoffDayText by remember { mutableStateOf(initial?.cutoffDay?.toString() ?: "") }
+  var paymentDueDayText by remember { mutableStateOf(initial?.paymentDueDay?.toString() ?: "") }
   var balanceText by remember {
     mutableStateOf(
       if (initial != null) "%.2f".format(java.util.Locale.US, initial.balanceCents / 100.0)
@@ -858,11 +877,17 @@ private fun AccountEditorDialog(
     )
   }
 
+  val parsedLimitCents = FiscalPeriodCalculator.parseAmountToCents(creditLimitText.trim())
+  val canSave = name.isNotBlank() && (!isCredit || parsedLimitCents > 0L)
+
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(if (initial == null) "Nueva Cuenta" else "Editar Cuenta") },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
         OutlinedTextField(
           value = name,
           onValueChange = { name = it },
@@ -877,14 +902,102 @@ private fun AccountEditorDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
-          value = balanceText,
-          onValueChange = { balanceText = it },
-          label = { Text("Saldo actual (MXN)") },
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
+        Text("Tipo de cuenta", style = MaterialTheme.typography.labelMedium)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          listOf(
+            com.example.data.local.AccountKinds.DEBIT to "Débito",
+            com.example.data.local.AccountKinds.CASH to "Efectivo",
+            com.example.data.local.AccountKinds.CREDIT to "Crédito",
+            com.example.data.local.AccountKinds.FINTECH to "FinTech",
+            com.example.data.local.AccountKinds.VALES to "Vales",
+          ).forEach { (kindCode, kindLabel) ->
+            FilterChip(
+              selected = accountKind.equals(kindCode, ignoreCase = true),
+              onClick = { if (initial == null) accountKind = kindCode },
+              enabled = initial == null || accountKind.equals(kindCode, ignoreCase = true),
+              label = { Text(kindLabel) },
+            )
+          }
+        }
+        if (isCredit) {
+          Text("Subtipo de crédito", style = MaterialTheme.typography.labelMedium)
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            listOf(
+              com.example.data.local.CreditSubtypes.REVOLVING_CARD to "Tarjeta",
+              com.example.data.local.CreditSubtypes.LOAN to "Préstamo",
+              com.example.data.local.CreditSubtypes.OTHER to "Otro",
+            ).forEach { (subCode, subLabel) ->
+              FilterChip(
+                selected = creditSubtype.equals(subCode, ignoreCase = true),
+                onClick = { creditSubtype = subCode },
+                label = { Text(subLabel) },
+              )
+            }
+          }
+          OutlinedTextField(
+            value = creditLimitText,
+            onValueChange = { creditLimitText = it },
+            label = { Text("Límite de crédito (MXN) *") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          if (initial == null) {
+            OutlinedTextField(
+              value = initialDebtText,
+              onValueChange = { initialDebtText = it },
+              label = { Text("Deuda inicial (MXN)") },
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
+            )
+          } else {
+            val currentDebt = com.example.domain.CreditAndReconciliationRules.debtCents(initial)
+            Text(
+              "Disponible actual: ${FiscalPeriodCalculator.formatMxn(initial.balanceCents)} • Deuda viva: ${FiscalPeriodCalculator.formatMxn(currentDebt)}",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+              value = cutoffDayText,
+              onValueChange = { cutoffDayText = it.filter { c -> c.isDigit() }.take(2) },
+              label = { Text("Día corte") },
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+              singleLine = true,
+              modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(
+              value = paymentDueDayText,
+              onValueChange = { paymentDueDayText = it.filter { c -> c.isDigit() }.take(2) },
+              label = { Text("Día pago") },
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+              singleLine = true,
+              modifier = Modifier.weight(1f),
+            )
+          }
+        } else {
+          OutlinedTextField(
+            value = balanceText,
+            onValueChange = { if (initial == null) balanceText = it },
+            enabled = initial == null,
+            label = { Text(if (initial == null) "Saldo inicial (MXN)" else "Saldo actual (MXN)") },
+            supportingText =
+              if (initial != null) {
+                { Text("Usa Ajuste → Efectivo/Débito para cuadrar este saldo.") }
+              } else null,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
         if (onDelete != null) {
           TextButton(
             onClick = onDelete,
@@ -898,10 +1011,25 @@ private fun AccountEditorDialog(
     confirmButton = {
       Button(
         onClick = {
-          val isNegative = balanceText.trim().startsWith("-")
-          val absCents =
-            FiscalPeriodCalculator.parseAmountToCents(balanceText.trim().removePrefix("-"))
-          val finalCents = if (isNegative) -absCents else absCents
+          val finalCents =
+            if (isCredit) {
+              if (initial == null) {
+                val initDebt = FiscalPeriodCalculator.parseAmountToCents(initialDebtText.trim())
+                parsedLimitCents - initDebt
+              } else {
+                val currentDebt = com.example.domain.CreditAndReconciliationRules.debtCents(initial)
+                parsedLimitCents - currentDebt
+              }
+            } else if (initial != null) {
+              initial.balanceCents
+            } else {
+              val isNegative = balanceText.trim().startsWith("-")
+              val absCents =
+                FiscalPeriodCalculator.parseAmountToCents(balanceText.trim().removePrefix("-"))
+              if (isNegative) -absCents else absCents
+            }
+          val cutoff = cutoffDayText.toIntOrNull()?.takeIf { it in 1..31 }
+          val due = paymentDueDayText.toIntOrNull()?.takeIf { it in 1..31 }
           onSave(
             AccountEntity(
               id = initial?.id ?: "",
@@ -909,15 +1037,20 @@ private fun AccountEditorDialog(
               shortLabel = shortLabel.trim().ifEmpty { name.trim().take(12) },
               balanceCents = finalCents,
               currency = initial?.currency ?: "MXN",
-              accountKind = initial?.accountKind ?: "DEBIT",
+              accountKind = accountKind,
               sortOrder = initial?.sortOrder ?: 99,
               isActive = initial?.isActive ?: true,
               isPinned = initial?.isPinned ?: false,
               isDefault = initial?.isDefault ?: false,
+              isCredit = isCredit,
+              creditSubtype = if (isCredit) creditSubtype else null,
+              creditLimitCents = if (isCredit) parsedLimitCents else null,
+              cutoffDay = if (isCredit) cutoff else null,
+              paymentDueDay = if (isCredit) due else null,
             )
           )
         },
-        enabled = name.isNotBlank(),
+        enabled = canSave,
       ) {
         Text("Guardar")
       }

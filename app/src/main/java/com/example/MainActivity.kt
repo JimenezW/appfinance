@@ -336,6 +336,13 @@ fun MisFinanzasApp(
                       onTogglePinDetail = viewModel::togglePinDetail,
                       onTogglePinAccount = viewModel::togglePinAccount,
                       onTogglePinMerchant = viewModel::togglePinMerchant,
+                      onToggleCreditPaymentMode = { viewModel.toggleCreditPaymentMode(it) },
+                      onSelectTargetCreditAccount = viewModel::selectTargetCreditAccount,
+                      onSelectPaymentMode = viewModel::setPaymentMode,
+                      onInstallmentsTotalChange = viewModel::setInstallmentsTotalInput,
+                      onGracePeriodsChange = viewModel::setGracePeriodsInput,
+                      onTotalPayableChange = viewModel::setTotalPayableInput,
+                      onSelectReconcilesGapId = viewModel::setSelectedReconcilesGapId,
                     )
 
                   MainTab.SALDOS ->
@@ -360,6 +367,7 @@ fun MisFinanzasApp(
                       onUpdateTransaction = viewModel::updateExistingTransaction,
                       onDeleteTransaction = viewModel::deleteExistingTransaction,
                       onNavigateToCapture = { viewModel.selectTab(MainTab.CAPTURAR) },
+                      onPayCreditAccount = viewModel::openPayCreditForAccount,
                     )
 
                   MainTab.PRESUPUESTO ->

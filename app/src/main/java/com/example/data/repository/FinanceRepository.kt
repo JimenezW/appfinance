@@ -1,23 +1,34 @@
 package com.example.data.repository
 
 import com.example.data.local.AccountEntity
+import com.example.data.local.AccountReconciliationEntity
 import com.example.data.local.ClassificationEntity
+import com.example.data.local.CreditInstallmentPlanEntity
+import com.example.data.local.CreditPlanStatuses
 import com.example.data.local.DatabaseSeeder
 import com.example.data.local.DetailItemEntity
 import com.example.data.local.FinanceDao
 import com.example.data.local.FinanceTransactionEntity
 import com.example.data.local.MerchantEntity
+import com.example.data.local.PaymentModes
+import com.example.data.local.ReconciliationKinds
+import com.example.data.local.ReconciliationStatuses
 import com.example.data.local.ScheduledRuleEntity
+import com.example.data.local.ScheduledRuleKinds
 import com.example.data.local.SyncEntityTypes
 import com.example.data.local.SyncOperations
 import com.example.data.local.SyncQueueItemEntity
 import com.example.data.local.SyncSettingsEntity
 import com.example.data.local.SyncStatus
+import com.example.data.local.TransactionKinds
 import com.example.data.local.TransactionTypeEntity
 import com.example.data.local.TransactionTypes
+import com.example.data.local.UuidV5
 import com.example.data.sync.ApiJsonBuilder
+import com.example.domain.CreditAndReconciliationRules
 import com.example.domain.FiscalPeriodCalculator
 import java.util.UUID
+import kotlin.math.abs
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,6 +43,8 @@ class FinanceRepository(private val dao: FinanceDao) {
   val transactions: Flow<List<FinanceTransactionEntity>> = dao.observeAllTransactions()
   val budgets: Flow<List<com.example.data.local.BudgetEntity>> = dao.observeAllBudgets()
   val budgetItems: Flow<List<com.example.data.local.BudgetItemEntity>> = dao.observeAllBudgetItems()
+  val creditPlans: Flow<List<CreditInstallmentPlanEntity>> = dao.observeAllCreditPlans()
+  val reconciliations: Flow<List<AccountReconciliationEntity>> = dao.observeAllReconciliations()
   val pendingSyncQueue: Flow<List<SyncQueueItemEntity>> = dao.observePendingSyncQueue()
   val allSyncQueue: Flow<List<SyncQueueItemEntity>> = dao.observeAllSyncQueue()
   val syncSettings: Flow<SyncSettingsEntity?> = dao.observeSyncSettings()
@@ -79,9 +92,19 @@ class FinanceRepository(private val dao: FinanceDao) {
     ensureMerchantName: String? = null,
   ) {
     val now = System.currentTimeMillis()
+    val isInstallmentOrigin =
+      (tx.paymentMode == PaymentModes.MSI || tx.paymentMode == PaymentModes.DEFERRED) &&
+        tx.installmentNumber == null &&
+        (tx.installmentsTotal ?: 0) >= 2
+    val planId =
+      if (isInstallmentOrigin) tx.installmentPlanId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+      else tx.installmentPlanId
+
     val pendingTx =
       tx.copy(
         id = tx.id.ifBlank { UUID.randomUUID().toString() },
+        installmentPlanId = planId,
+        isLineReserveOnly = if (isInstallmentOrigin) true else tx.isLineReserveOnly,
         updatedAtMillis = now,
         syncStatus = SyncStatus.PENDING,
         syncedAtMillis = null,
@@ -115,6 +138,92 @@ class FinanceRepository(private val dao: FinanceDao) {
       newMerchant = newMerchant,
       queueItems = queueItems,
     )
+
+    if (isInstallmentOrigin && planId != null) {
+      val totalN = pendingTx.installmentsTotal ?: 2
+      val grace = (pendingTx.gracePeriods ?: 0).coerceAtLeast(0)
+      val schedule =
+        CreditAndReconciliationRules.computeInstallmentSchedule(
+          baseFiscalPeriodKey = pendingTx.fiscalPeriodKey,
+          principalCents = pendingTx.amountCents,
+          installmentsTotal = totalN,
+          gracePeriods = grace,
+          totalPayableCents = pendingTx.totalPayableCents,
+        )
+      if (schedule.isNotEmpty()) {
+        val first = schedule.first()
+        val shouldMaterializeFirst = grace == 0 && first.fiscalPeriodKey == pendingTx.fiscalPeriodKey
+        val executedCount = if (shouldMaterializeFirst) 1 else 0
+        val nextKey = schedule.getOrNull(executedCount)?.fiscalPeriodKey
+        val plan =
+          CreditInstallmentPlanEntity(
+            id = planId,
+            accountId = pendingTx.accountId,
+            originTransactionId = pendingTx.id,
+            paymentMode = pendingTx.paymentMode ?: PaymentModes.MSI,
+            principalCents = pendingTx.amountCents,
+            totalPayableCents = pendingTx.totalPayableCents ?: pendingTx.amountCents,
+            installmentsTotal = totalN,
+            gracePeriods = grace,
+            executedInstallments = executedCount,
+            nextExecutionPeriodKey = nextKey,
+            status = if (executedCount >= totalN) CreditPlanStatuses.COMPLETED else CreditPlanStatuses.ACTIVE,
+            createdAtMillis = now,
+            updatedAtMillis = now,
+          )
+        dao.insertCreditPlan(plan)
+
+        val rule =
+          ScheduledRuleEntity(
+            id = UuidV5.fromName("installment_rule:$planId"),
+            title = pendingTx.merchantName?.takeIf { it.isNotBlank() } ?: "Parcialidad ${pendingTx.paymentMode}",
+            typeId = pendingTx.typeId,
+            classificationId = pendingTx.classificationId,
+            detailId = pendingTx.detailId,
+            accountId = pendingTx.accountId,
+            merchantName = pendingTx.merchantName,
+            amountCents = first.amountCents,
+            dayOfMonth = 15,
+            isEndOfMonth = false,
+            isActive = executedCount < totalN,
+            lastConfirmedPeriodKey = if (shouldMaterializeFirst) first.fiscalPeriodKey else null,
+            ruleKind = ScheduledRuleKinds.INSTALLMENT,
+            installmentPlanId = planId,
+            totalInstallments = totalN,
+            executedInstallments = executedCount,
+            startFiscalPeriodKey = first.fiscalPeriodKey,
+            autoExecute = true,
+          )
+        dao.insertScheduledRule(rule)
+
+        if (shouldMaterializeFirst) {
+          val childTx =
+            FinanceTransactionEntity(
+              id = UuidV5.fromName("installment_tx:$planId:1"),
+              createdAtMillis = now + 1L,
+              operationEpochDay = pendingTx.operationEpochDay,
+              fiscalPeriodKey = first.fiscalPeriodKey,
+              fiscalPeriodLabel = pendingTx.fiscalPeriodLabel,
+              typeId = pendingTx.typeId,
+              classificationId = pendingTx.classificationId,
+              detailId = pendingTx.detailId,
+              accountId = pendingTx.accountId,
+              merchantName = pendingTx.merchantName,
+              amountCents = first.amountCents,
+              note = "Cuota 1/$totalN",
+              updatedAtMillis = now,
+              syncStatus = SyncStatus.SYNCED, // Materialized server-side from origin tx
+              syncedAtMillis = now,
+              installmentPlanId = planId,
+              installmentNumber = 1,
+              isLineReserveOnly = false,
+              principalPortionCents = first.principalPortionCents,
+              interestPortionCents = first.interestPortionCents,
+            )
+          dao.insertTransactionAndUpdateBalance(childTx)
+        }
+      }
+    }
   }
 
   private suspend fun resolveNewMerchantIfNeeded(name: String?): MerchantEntity? {
@@ -165,6 +274,169 @@ class FinanceRepository(private val dao: FinanceDao) {
         payloadJson = ApiJsonBuilder.transactionToJson(tx).toString(),
         createdAtMillis = now,
       )
+    )
+  }
+
+  // --- Reconciliations (Arqueo) ---
+  suspend fun recordReconciliation(
+    account: AccountEntity,
+    reconciliationKind: String,
+    declaredBalanceCents: Long,
+    operationEpochDay: Long,
+  ): AccountReconciliationEntity {
+    val now = System.currentTimeMillis()
+    val recId = UUID.randomUUID().toString()
+    val period = FiscalPeriodCalculator.computeFiscalPeriod(operationEpochDay)
+    val previousCents = account.balanceCents
+    val discrepancyCents = declaredBalanceCents - previousCents
+    val absDiscrepancyCents = abs(discrepancyCents)
+    val status =
+      if (discrepancyCents == 0L) ReconciliationStatuses.EXACT_MATCH
+      else ReconciliationStatuses.UNEXPLAINED
+
+    val adjustmentTx =
+      if (discrepancyCents != 0L) {
+        val isSurplus = discrepancyCents > 0L
+        val typeId = if (isSurplus) TransactionTypes.INGRESO_UUID else TransactionTypes.GASTO_UUID
+        val clsId =
+          if (isSurplus) DatabaseSeeder.INGRESO_AJUSTE_CLASSIFICATION_ID
+          else DatabaseSeeder.GASTO_AJUSTE_CLASSIFICATION_ID
+        val detId =
+          when {
+            isSurplus && reconciliationKind == ReconciliationKinds.CASH ->
+              DatabaseSeeder.INGRESO_AJUSTE_EFECTIVO_DETAIL_ID
+            isSurplus -> DatabaseSeeder.INGRESO_AJUSTE_DEBITO_DETAIL_ID
+            reconciliationKind == ReconciliationKinds.CASH ->
+              DatabaseSeeder.GASTO_AJUSTE_EFECTIVO_DETAIL_ID
+            else -> DatabaseSeeder.GASTO_AJUSTE_DEBITO_DETAIL_ID
+          }
+        FinanceTransactionEntity(
+          id = UUID.randomUUID().toString(),
+          createdAtMillis = now,
+          operationEpochDay = operationEpochDay,
+          fiscalPeriodKey = period.key,
+          fiscalPeriodLabel = period.label,
+          typeId = typeId,
+          classificationId = clsId,
+          detailId = detId,
+          accountId = account.id,
+          amountCents = absDiscrepancyCents,
+          note = "Arqueo (${reconciliationKind})",
+          updatedAtMillis = now,
+          syncStatus = SyncStatus.SYNCED, // Created server-side by reconciliations[] batch
+          syncedAtMillis = now,
+          transactionKind = TransactionKinds.BALANCE_ADJUSTMENT,
+          reconciliationId = recId,
+        )
+      } else null
+
+    val rec =
+      AccountReconciliationEntity(
+        id = recId,
+        accountId = account.id,
+        reconciliationKind = reconciliationKind,
+        operationEpochDay = operationEpochDay,
+        fiscalPeriodKey = period.key,
+        previousBalanceCents = previousCents,
+        declaredBalanceCents = declaredBalanceCents,
+        discrepancyCents = discrepancyCents,
+        absDiscrepancyCents = absDiscrepancyCents,
+        explainedCents = 0L,
+        remainingUnexplainedCents = absDiscrepancyCents,
+        status = status,
+        adjustmentTransactionId = adjustmentTx?.id,
+        syncStatus = SyncStatus.PENDING,
+        createdAtMillis = now,
+        updatedAtMillis = now,
+      )
+
+    val queueItem =
+      SyncQueueItemEntity(
+        entityType = SyncEntityTypes.RECONCILIATION,
+        entityId = rec.id,
+        operation = SyncOperations.UPSERT,
+        payloadJson = ApiJsonBuilder.reconciliationToJson(rec).toString(),
+        createdAtMillis = now,
+      )
+
+    dao.recordReconciliationWithQueueAtomic(
+      reconciliation = rec,
+      adjustmentTx = adjustmentTx,
+      queueItems = listOf(queueItem),
+    )
+    return rec
+  }
+
+  suspend fun explainReconciliationWithTransaction(
+    reconciliation: AccountReconciliationEntity,
+    tx: FinanceTransactionEntity,
+    ensureMerchantName: String? = null,
+  ) {
+    val now = System.currentTimeMillis()
+    val pendingTx =
+      tx.copy(
+        id = tx.id.ifBlank { UUID.randomUUID().toString() },
+        reconcilesGapId = reconciliation.id,
+        updatedAtMillis = now,
+        syncStatus = SyncStatus.PENDING,
+        syncedAtMillis = null,
+        isDefault = false,
+        deletedAtMillis = null,
+      )
+    val newExplained = (reconciliation.explainedCents + pendingTx.amountCents)
+      .coerceAtMost(reconciliation.absDiscrepancyCents)
+    val newRemaining = (reconciliation.absDiscrepancyCents - newExplained).coerceAtLeast(0L)
+    val newStatus =
+      if (newRemaining == 0L) ReconciliationStatuses.RESOLVED
+      else ReconciliationStatuses.PARTIALLY_EXPLAINED
+
+    val updatedRec =
+      reconciliation.copy(
+        explainedCents = newExplained,
+        remainingUnexplainedCents = newRemaining,
+        status = newStatus,
+        updatedAtMillis = now,
+      )
+
+    val existingAdj =
+      reconciliation.adjustmentTransactionId?.let { dao.getTransactionByIdOnce(it) }
+    val softDeleteAdjId = if (newRemaining == 0L) existingAdj?.id else null
+    val updatedAdj =
+      if (newRemaining > 0L && existingAdj != null) {
+        existingAdj.copy(amountCents = newRemaining, updatedAtMillis = now)
+      } else null
+
+    val queueItems = mutableListOf<SyncQueueItemEntity>()
+    val newMerchant = resolveNewMerchantIfNeeded(ensureMerchantName)
+    if (newMerchant != null) {
+      queueItems.add(
+        SyncQueueItemEntity(
+          entityType = SyncEntityTypes.MERCHANT,
+          entityId = newMerchant.id,
+          operation = SyncOperations.UPSERT,
+          payloadJson = ApiJsonBuilder.merchantToJson(newMerchant).toString(),
+          createdAtMillis = now,
+        )
+      )
+    }
+    queueItems.add(
+      SyncQueueItemEntity(
+        entityType = SyncEntityTypes.TRANSACTION,
+        entityId = pendingTx.id,
+        operation = SyncOperations.UPSERT,
+        payloadJson = ApiJsonBuilder.transactionToJson(pendingTx).toString(),
+        createdAtMillis = now,
+      )
+    )
+
+    dao.explainReconciliationWithTxAtomic(
+      tx = pendingTx,
+      updatedReconciliation = updatedRec,
+      updatedAdjustmentTx = updatedAdj,
+      softDeleteAdjustmentTxId = softDeleteAdjId,
+      deletedAtMillis = now,
+      newMerchant = newMerchant,
+      queueItems = queueItems,
     )
   }
 

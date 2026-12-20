@@ -6,13 +6,81 @@ package com.example.data.local
  */
 object DatabaseSeeder {
   suspend fun seedIfEmpty(dao: FinanceDao) {
-    if (dao.countTypes() > 0) return
+    if (dao.countTypes() > 0) {
+      ensureAjusteCatalogSeeded(dao)
+      return
+    }
     seedAll(dao)
   }
 
   suspend fun resetAndReseed(dao: FinanceDao) {
     dao.clearAllData()
     seedAll(dao)
+  }
+
+  val GASTO_AJUSTE_CLASSIFICATION_ID: String = UuidV5.fromName("seed:classification:GASTO:Ajuste")
+  val INGRESO_AJUSTE_CLASSIFICATION_ID: String = UuidV5.fromName("seed:classification:INGRESO:Ajuste")
+
+  val GASTO_AJUSTE_EFECTIVO_DETAIL_ID: String = UuidV5.fromName("seed:detail:GASTO:Ajuste:Efectivo")
+  val GASTO_AJUSTE_DEBITO_DETAIL_ID: String = UuidV5.fromName("seed:detail:GASTO:Ajuste:Débito")
+  val GASTO_AJUSTE_PERDIDO_DETAIL_ID: String = UuidV5.fromName("seed:detail:GASTO:Ajuste:Perdido")
+  val INGRESO_AJUSTE_EFECTIVO_DETAIL_ID: String = UuidV5.fromName("seed:detail:INGRESO:Ajuste:Efectivo")
+  val INGRESO_AJUSTE_DEBITO_DETAIL_ID: String = UuidV5.fromName("seed:detail:INGRESO:Ajuste:Débito")
+
+  suspend fun ensureAjusteCatalogSeeded(dao: FinanceDao) {
+    val existingClassifications = dao.getAllClassificationsOnce()
+    val hasGastoAjuste = existingClassifications.any {
+      TransactionTypes.isExpense(it.typeId) && it.name.equals("Ajuste", ignoreCase = true)
+    }
+    val hasIngresoAjuste = existingClassifications.any {
+      TransactionTypes.isIncome(it.typeId) && it.name.equals("Ajuste", ignoreCase = true)
+    }
+    val clsToInsert = mutableListOf<ClassificationEntity>()
+    val detToInsert = mutableListOf<DetailItemEntity>()
+
+    if (!hasGastoAjuste) {
+      clsToInsert.add(
+        ClassificationEntity(
+          id = GASTO_AJUSTE_CLASSIFICATION_ID,
+          typeId = TransactionTypes.GASTO_UUID,
+          name = "Ajuste",
+          sortOrder = 11,
+          isActive = true,
+          monthlyBudgetCents = null,
+          isPinned = false,
+          isDefault = true,
+        )
+      )
+      detToInsert.addAll(
+        listOf(
+          DetailItemEntity(id = GASTO_AJUSTE_EFECTIVO_DETAIL_ID, classificationId = GASTO_AJUSTE_CLASSIFICATION_ID, name = "Efectivo", sortOrder = 0, isActive = true, isPinned = false, isDefault = true),
+          DetailItemEntity(id = GASTO_AJUSTE_DEBITO_DETAIL_ID, classificationId = GASTO_AJUSTE_CLASSIFICATION_ID, name = "Débito", sortOrder = 1, isActive = true, isPinned = false, isDefault = true),
+          DetailItemEntity(id = GASTO_AJUSTE_PERDIDO_DETAIL_ID, classificationId = GASTO_AJUSTE_CLASSIFICATION_ID, name = "Perdido", sortOrder = 2, isActive = true, isPinned = false, isDefault = true),
+        )
+      )
+    }
+    if (!hasIngresoAjuste) {
+      clsToInsert.add(
+        ClassificationEntity(
+          id = INGRESO_AJUSTE_CLASSIFICATION_ID,
+          typeId = TransactionTypes.INGRESO_UUID,
+          name = "Ajuste",
+          sortOrder = 3,
+          isActive = true,
+          monthlyBudgetCents = null,
+          isPinned = false,
+          isDefault = true,
+        )
+      )
+      detToInsert.addAll(
+        listOf(
+          DetailItemEntity(id = INGRESO_AJUSTE_EFECTIVO_DETAIL_ID, classificationId = INGRESO_AJUSTE_CLASSIFICATION_ID, name = "Efectivo", sortOrder = 0, isActive = true, isPinned = false, isDefault = true),
+          DetailItemEntity(id = INGRESO_AJUSTE_DEBITO_DETAIL_ID, classificationId = INGRESO_AJUSTE_CLASSIFICATION_ID, name = "Débito", sortOrder = 1, isActive = true, isPinned = false, isDefault = true),
+        )
+      )
+    }
+    if (clsToInsert.isNotEmpty()) dao.insertClassifications(clsToInsert)
+    if (detToInsert.isNotEmpty()) dao.insertDetails(detToInsert)
   }
 
   private suspend fun seedAll(dao: FinanceDao) {
@@ -38,9 +106,11 @@ object DatabaseSeeder {
         ClassificationEntity(id = "bdfffcf2-705c-52ee-9c47-654143927220", typeId = "6d404c5b-6d59-5589-a36a-d39fc85137aa", name = "Extras", sortOrder = 8, isActive = true, monthlyBudgetCents = null, isPinned = false, isDefault = true),
         ClassificationEntity(id = "f2c2ecee-31f5-5264-a075-9722318081e6", typeId = "6d404c5b-6d59-5589-a36a-d39fc85137aa", name = "Entretenimiento", sortOrder = 9, isActive = true, monthlyBudgetCents = null, isPinned = false, isDefault = true),
         ClassificationEntity(id = "36bf19f8-c106-5a13-a8f6-a04a165abaa9", typeId = "6d404c5b-6d59-5589-a36a-d39fc85137aa", name = "Otro", sortOrder = 10, isActive = true, monthlyBudgetCents = null, isPinned = false, isDefault = true),
+        ClassificationEntity(id = GASTO_AJUSTE_CLASSIFICATION_ID, typeId = "6d404c5b-6d59-5589-a36a-d39fc85137aa", name = "Ajuste", sortOrder = 11, isActive = true, monthlyBudgetCents = null, isPinned = false, isDefault = true),
         ClassificationEntity(id = "e6163e76-8d7c-59bc-9f6a-5394b5003864", typeId = "e1135a90-1a21-5d64-84ce-700efa2c8d19", name = "Nómina", sortOrder = 0, isActive = true, monthlyBudgetCents = null, isPinned = false, isDefault = true),
         ClassificationEntity(id = "4c5cd38e-f982-5db8-9247-4dbe054052be", typeId = "e1135a90-1a21-5d64-84ce-700efa2c8d19", name = "Préstamo", sortOrder = 1, isActive = true, monthlyBudgetCents = null, isPinned = false, isDefault = true),
         ClassificationEntity(id = "bd1b8947-4dcb-5aa7-8691-a3ddcbb06d7b", typeId = "e1135a90-1a21-5d64-84ce-700efa2c8d19", name = "Otro", sortOrder = 2, isActive = true, monthlyBudgetCents = null, isPinned = false, isDefault = true),
+        ClassificationEntity(id = INGRESO_AJUSTE_CLASSIFICATION_ID, typeId = "e1135a90-1a21-5d64-84ce-700efa2c8d19", name = "Ajuste", sortOrder = 3, isActive = true, monthlyBudgetCents = null, isPinned = false, isDefault = true),
       )
     )
 
@@ -113,6 +183,11 @@ object DatabaseSeeder {
         DetailItemEntity(id = "5b1bf1af-9805-5833-8330-bd6aa8f249cf", classificationId = "f2c2ecee-31f5-5264-a075-9722318081e6", name = "Servicios digitales / Cloud", sortOrder = 0, isActive = true, isPinned = false, isDefault = true),
         DetailItemEntity(id = "c4cca899-439f-5348-b174-d279e7637b0b", classificationId = "f2c2ecee-31f5-5264-a075-9722318081e6", name = "Salidas recreativas", sortOrder = 1, isActive = true, isPinned = false, isDefault = true),
         DetailItemEntity(id = "296ffd97-c11e-5467-839d-6825c96a3723", classificationId = "f2c2ecee-31f5-5264-a075-9722318081e6", name = "Otro", sortOrder = 2, isActive = true, isPinned = false, isDefault = true),
+        DetailItemEntity(id = GASTO_AJUSTE_EFECTIVO_DETAIL_ID, classificationId = GASTO_AJUSTE_CLASSIFICATION_ID, name = "Efectivo", sortOrder = 0, isActive = true, isPinned = false, isDefault = true),
+        DetailItemEntity(id = GASTO_AJUSTE_DEBITO_DETAIL_ID, classificationId = GASTO_AJUSTE_CLASSIFICATION_ID, name = "Débito", sortOrder = 1, isActive = true, isPinned = false, isDefault = true),
+        DetailItemEntity(id = GASTO_AJUSTE_PERDIDO_DETAIL_ID, classificationId = GASTO_AJUSTE_CLASSIFICATION_ID, name = "Perdido", sortOrder = 2, isActive = true, isPinned = false, isDefault = true),
+        DetailItemEntity(id = INGRESO_AJUSTE_EFECTIVO_DETAIL_ID, classificationId = INGRESO_AJUSTE_CLASSIFICATION_ID, name = "Efectivo", sortOrder = 0, isActive = true, isPinned = false, isDefault = true),
+        DetailItemEntity(id = INGRESO_AJUSTE_DEBITO_DETAIL_ID, classificationId = INGRESO_AJUSTE_CLASSIFICATION_ID, name = "Débito", sortOrder = 1, isActive = true, isPinned = false, isDefault = true),
       )
     )
 
@@ -122,7 +197,7 @@ object DatabaseSeeder {
         AccountEntity(id = "c0ffd56e-8ffa-59bf-9d4b-3c07acf21554", name = "Tarjeta de Débito (BBVA)", shortLabel = "BBVA Débito", balanceCents = 0L, currency = "MXN", accountKind = "DEBIT", sortOrder = 0, isActive = true, isPinned = false, isDefault = true),
         AccountEntity(id = "adfa1b53-ff67-5615-9d14-ceed4223db9d", name = "Efectivo", shortLabel = "Efectivo", balanceCents = 0L, currency = "MXN", accountKind = "CASH", sortOrder = 1, isActive = true, isPinned = false, isDefault = true),
         AccountEntity(id = "bf2bee3c-84c2-5ae2-8413-2ad64a83b109", name = "Tarjeta de Vales de Despensa", shortLabel = "Vales", balanceCents = 0L, currency = "MXN", accountKind = "VALES", sortOrder = 2, isActive = true, isPinned = false, isDefault = true),
-        AccountEntity(id = "f5244485-9daf-5411-962a-7423ab0727d8", name = "Tarjeta de Crédito", shortLabel = "Crédito", balanceCents = 0L, currency = "MXN", accountKind = "CREDIT", sortOrder = 3, isActive = false, isPinned = false, isDefault = true),
+        AccountEntity(id = "f5244485-9daf-5411-962a-7423ab0727d8", name = "Tarjeta de Crédito", shortLabel = "Crédito", balanceCents = 0L, currency = "MXN", accountKind = "CREDIT", sortOrder = 3, isActive = false, isPinned = false, isDefault = true, isCredit = true, creditSubtype = CreditSubtypes.REVOLVING_CARD),
         AccountEntity(id = "e3085b29-e742-5c46-9ace-a15ea9dbc004", name = "Cuenta Inversión / FinTech (Doopla)", shortLabel = "Doopla", balanceCents = 0L, currency = "MXN", accountKind = "FINTECH", sortOrder = 4, isActive = false, isPinned = false, isDefault = true),
       )
     )

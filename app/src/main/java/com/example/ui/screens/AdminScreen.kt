@@ -174,6 +174,12 @@ fun AdminScreen(
         onBack = { onSelectSubSection(AdminSubSection.HUB) },
         modifier = modifier,
       )
+    AdminSubSection.RECONCILIATIONS ->
+      ReconciliationsScreen(
+        state = state,
+        onBack = { onSelectSubSection(AdminSubSection.HUB) },
+        modifier = modifier,
+      )
     AdminSubSection.DOCUMENTS ->
       BankStatementUploadScreen(
         state = state,
@@ -539,6 +545,48 @@ private fun AdminHubView(
           testTag = "admin_card_scheduled",
           modifier = Modifier.weight(1f).fillMaxHeight(),
         )
+      }
+    }
+
+    // Reconciliations & Discrepancies card
+    item {
+      val openRecs =
+        state.allReconciliations.count {
+          it.status == com.example.data.local.ReconciliationStatuses.UNEXPLAINED ||
+            it.status == com.example.data.local.ReconciliationStatuses.PARTIALLY_EXPLAINED
+        }
+      Surface(
+        onClick = { onOpenSection(AdminSubSection.RECONCILIATIONS) },
+        modifier = Modifier.fillMaxWidth().testTag("admin_card_reconciliations"),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, financeColors.cardBorder),
+      ) {
+        Row(
+          modifier = Modifier.padding(14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+              text = "Descuadres y Arqueos",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+              text =
+                if (openRecs > 0) "$openRecs arqueo(s) pendiente(s) de explicar"
+                else "${state.allReconciliations.size} arqueo(s) registrados",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
       }
     }
 
