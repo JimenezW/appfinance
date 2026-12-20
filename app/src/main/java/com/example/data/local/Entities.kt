@@ -88,6 +88,56 @@ data class DetailItemEntity(
   val deletedAtMillis: Long? = null,
 )
 
+object AccountKinds {
+  const val DEBIT = "DEBIT"
+  const val CASH = "CASH"
+  const val VALES = "VALES"
+  const val CREDIT = "CREDIT"
+  const val FINTECH = "FINTECH"
+}
+
+object CreditSubtypes {
+  const val REVOLVING_CARD = "REVOLVING_CARD"
+  const val LOAN = "LOAN"
+  const val OTHER = "OTHER"
+}
+
+object TransactionKinds {
+  const val STANDARD = "STANDARD"
+  const val CREDIT_PAYMENT = "CREDIT_PAYMENT"
+  const val INTERNAL_WITHDRAWAL = "INTERNAL_WITHDRAWAL"
+  const val BALANCE_ADJUSTMENT = "BALANCE_ADJUSTMENT"
+}
+
+object PaymentModes {
+  const val NORMAL = "NORMAL"
+  const val MSI = "MSI"
+  const val DEFERRED = "DEFERRED"
+}
+
+object ScheduledRuleKinds {
+  const val RECURRING = "RECURRING"
+  const val INSTALLMENT = "INSTALLMENT"
+}
+
+object CreditPlanStatuses {
+  const val ACTIVE = "ACTIVE"
+  const val COMPLETED = "COMPLETED"
+  const val CANCELLED = "CANCELLED"
+}
+
+object ReconciliationKinds {
+  const val CASH = "CASH"
+  const val DEBIT = "DEBIT"
+}
+
+object ReconciliationStatuses {
+  const val UNEXPLAINED = "UNEXPLAINED"
+  const val PARTIALLY_EXPLAINED = "PARTIALLY_EXPLAINED"
+  const val RESOLVED = "RESOLVED"
+  const val EXACT_MATCH = "EXACT_MATCH"
+}
+
 @Entity(
   tableName = "accounts",
   indices = [Index("deletedAtMillis")],
@@ -98,13 +148,21 @@ data class AccountEntity(
   val shortLabel: String,
   val balanceCents: Long = 0L,
   val currency: String = "MXN",
-  val accountKind: String = "DEBIT", // DEBIT, CASH, VALES, CREDIT, FINTECH
+  val accountKind: String = AccountKinds.DEBIT, // DEBIT, CASH, VALES, CREDIT, FINTECH
   val sortOrder: Int = 0,
   val isActive: Boolean = true,
   val isPinned: Boolean = false,
   val isDefault: Boolean = false,
   val deletedAtMillis: Long? = null,
-)
+  val isCredit: Boolean = false,
+  val creditSubtype: String? = null, // REVOLVING_CARD, LOAN, OTHER
+  val creditLimitCents: Long? = null,
+  val cutoffDay: Int? = null,
+  val paymentDueDay: Int? = null,
+) {
+  val effectiveIsCredit: Boolean
+    get() = isCredit || accountKind.equals(AccountKinds.CREDIT, ignoreCase = true)
+}
 
 @Entity(
   tableName = "merchants",
@@ -122,7 +180,7 @@ data class MerchantEntity(
 
 @Entity(
   tableName = "scheduled_rules",
-  indices = [Index("deletedAtMillis")],
+  indices = [Index("deletedAtMillis"), Index("installmentPlanId")],
 )
 data class ScheduledRuleEntity(
   @PrimaryKey val id: String = UUID.randomUUID().toString(),
@@ -140,6 +198,12 @@ data class ScheduledRuleEntity(
   val snoozedUntilEpochDay: Long? = null,
   val isDefault: Boolean = false,
   val deletedAtMillis: Long? = null,
+  val ruleKind: String = ScheduledRuleKinds.RECURRING, // RECURRING | INSTALLMENT
+  val installmentPlanId: String? = null,
+  val totalInstallments: Int? = null,
+  val executedInstallments: Int = 0,
+  val startFiscalPeriodKey: String? = null,
+  val autoExecute: Boolean = false,
 )
 
 object SyncStatus {
@@ -157,6 +221,8 @@ object SyncEntityTypes {
   const val SCHEDULED_RULE = "SCHEDULED_RULE"
   const val BUDGET = "BUDGET"
   const val BUDGET_ITEM = "BUDGET_ITEM"
+  const val RECONCILIATION = "RECONCILIATION"
+  const val CREDIT_PLAN = "CREDIT_PLAN"
 }
 
 object SyncOperations {
@@ -223,6 +289,8 @@ data class BudgetItemEntity(
       Index("fiscalPeriodKey"),
       Index("operationEpochDay"),
       Index("accountId"),
+      Index("installmentPlanId"),
+      Index("reconciliationId"),
       Index("deletedAtMillis"),
     ],
 )
@@ -243,6 +311,78 @@ data class FinanceTransactionEntity(
   val syncStatus: String = SyncStatus.PENDING,
   val syncedAtMillis: Long? = null,
   val isDefault: Boolean = false,
+  val deletedAtMillis: Long? = null,
+  val transactionKind: String = TransactionKinds.STANDARD, // STANDARD | CREDIT_PAYMENT | INTERNAL_WITHDRAWAL | BALANCE_ADJUSTMENT
+  val targetAccountId: String? = null,
+  val paymentMode: String? = null, // NORMAL | MSI | DEFERRED
+  val installmentsTotal: Int? = null,
+  val gracePeriods: Int? = null,
+  val totalPayableCents: Long? = null,
+  val installmentPlanId: String? = null,
+  val installmentNumber: Int? = null,
+  val isLineReserveOnly: Boolean = false,
+  val principalPortionCents: Long? = null,
+  val interestPortionCents: Long? = null,
+  val reconciliationId: String? = null,
+  val reconcilesGapId: String? = null,
+)
+
+@Entity(
+  tableName = "credit_installment_plans",
+  indices =
+    [
+      Index("accountId"),
+      Index("originTransactionId"),
+      Index("status"),
+      Index("deletedAtMillis"),
+    ],
+)
+data class CreditInstallmentPlanEntity(
+  @PrimaryKey val id: String = UUID.randomUUID().toString(),
+  val accountId: String,
+  val originTransactionId: String,
+  val paymentMode: String, // MSI | DEFERRED
+  val principalCents: Long,
+  val totalPayableCents: Long,
+  val installmentsTotal: Int,
+  val gracePeriods: Int = 0,
+  val executedInstallments: Int = 0,
+  val nextExecutionPeriodKey: String? = null,
+  val status: String = CreditPlanStatuses.ACTIVE, // ACTIVE | COMPLETED | CANCELLED
+  val createdAtMillis: Long = System.currentTimeMillis(),
+  val updatedAtMillis: Long = createdAtMillis,
+  val deletedAtMillis: Long? = null,
+)
+
+@Entity(
+  tableName = "account_reconciliations",
+  indices =
+    [
+      Index("accountId"),
+      Index("fiscalPeriodKey"),
+      Index("status"),
+      Index("operationEpochDay"),
+      Index("deletedAtMillis"),
+    ],
+)
+data class AccountReconciliationEntity(
+  @PrimaryKey val id: String = UUID.randomUUID().toString(),
+  val accountId: String,
+  val reconciliationKind: String, // CASH | DEBIT
+  val operationEpochDay: Long,
+  val fiscalPeriodKey: String,
+  val previousBalanceCents: Long,
+  val declaredBalanceCents: Long,
+  val discrepancyCents: Long,
+  val absDiscrepancyCents: Long,
+  val explainedCents: Long = 0L,
+  val remainingUnexplainedCents: Long,
+  val status: String = ReconciliationStatuses.UNEXPLAINED, // UNEXPLAINED | PARTIALLY_EXPLAINED | RESOLVED | EXACT_MATCH
+  val adjustmentTransactionId: String? = null,
+  val syncStatus: String = SyncStatus.PENDING,
+  val syncedAtMillis: Long? = null,
+  val createdAtMillis: Long = System.currentTimeMillis(),
+  val updatedAtMillis: Long = createdAtMillis,
   val deletedAtMillis: Long? = null,
 )
 

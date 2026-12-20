@@ -61,6 +61,7 @@ enum class AdminSubSection {
   ACCOUNTS,
   MERCHANTS,
   SCHEDULED,
+  RECONCILIATIONS,
   DOCUMENTS,
   BACKUP,
 }
@@ -86,9 +87,29 @@ data class CaptureFormState(
   val merchantName: String = "",
   val note: String = "",
   val showNoteField: Boolean = false,
+  val paymentMode: String = com.example.data.local.PaymentModes.NORMAL,
+  val installmentsTotalInput: String = "3",
+  val gracePeriodsInput: String = "0",
+  val totalPayableInput: String = "",
+  val isCreditPaymentMode: Boolean = false,
+  val targetCreditAccountId: String? = null,
+  val selectedReconcilesGapId: String? = null,
 ) {
   val amountCents: Long
     get() = FiscalPeriodCalculator.parseAmountToCents(amountInput)
+
+  val installmentsTotal: Int?
+    get() = installmentsTotalInput.trim().toIntOrNull()
+
+  val gracePeriods: Int
+    get() = gracePeriodsInput.trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
+
+  val totalPayableCents: Long?
+    get() {
+      val trimmed = totalPayableInput.trim()
+      if (trimmed.isEmpty()) return null
+      return FiscalPeriodCalculator.parseAmountToCents(trimmed).takeIf { it > 0L }
+    }
 
   val fiscalPeriod: FiscalPeriod
     get() = FiscalPeriodCalculator.computeFiscalPeriod(operationEpochDay)
@@ -105,6 +126,7 @@ data class TransactionDisplay(
   val accountShortLabel: String,
   val isWithdrawalTransfer: Boolean = false,
   val isEffectiveOutflow: Boolean = TransactionTypes.isExpense(entity.typeId),
+  val isInformativeOnly: Boolean = false,
 )
 
 data class PendingRuleDisplay(
@@ -145,6 +167,8 @@ data class FinanceUiState(
   val allTransactions: List<FinanceTransactionEntity> = emptyList(),
   val allBudgets: List<com.example.data.local.BudgetEntity> = emptyList(),
   val allBudgetItems: List<com.example.data.local.BudgetItemEntity> = emptyList(),
+  val allCreditPlans: List<com.example.data.local.CreditInstallmentPlanEntity> = emptyList(),
+  val allReconciliations: List<com.example.data.local.AccountReconciliationEntity> = emptyList(),
   val selectedPeriod: FiscalPeriod =
     FiscalPeriodCalculator.computeFiscalPeriod(FiscalPeriodCalculator.todayEpochDay()),
   val selectedAccountFilterId: String? = null,
@@ -287,10 +311,49 @@ data class FinanceUiState(
         )
     }
 
+  val activeAjusteKind: com.example.domain.AjusteDetailKind?
+    get() {
+      if (capture.isCreditPaymentMode) return null
+      val clsName = effectiveClassificationId?.let { classificationsById[it]?.name }
+      val detName = effectiveDetailId?.let { detailsById[it]?.name }
+      return com.example.domain.CreditAndReconciliationRules.resolveAjusteDetailKind(
+        classificationName = clsName,
+        detailName = detName,
+      )
+    }
+
+  val isReconciliationCapture: Boolean
+    get() =
+      activeAjusteKind == com.example.domain.AjusteDetailKind.CASH_RECONCILIATION ||
+        activeAjusteKind == com.example.domain.AjusteDetailKind.DEBIT_RECONCILIATION
+
+  val eligibleCaptureAccounts: List<AccountEntity>
+    get() {
+      val kind = activeAjusteKind ?: return activeAccounts
+      return activeAccounts.filter {
+        com.example.domain.CreditAndReconciliationRules.isAccountAllowedForAjuste(kind, it)
+      }
+    }
+
   val effectiveAccountId: String?
     get() {
-      val list = activeAccounts
+      val list = if (capture.isCreditPaymentMode) nonCreditAccounts else eligibleCaptureAccounts
       return list.firstOrNull { it.id == capture.selectedAccountId }?.id ?: list.firstOrNull()?.id
+    }
+
+  val compatibleOpenReconciliations: List<com.example.data.local.AccountReconciliationEntity>
+    get() {
+      if (capture.isCreditPaymentMode || activeAjusteKind != null) return emptyList()
+      val accId = effectiveAccountId ?: return emptyList()
+      val amt = capture.amountCents
+      if (amt <= 0L) return emptyList()
+      return com.example.domain.CreditAndReconciliationRules.findCompatibleOpenReconciliations(
+        accountId = accId,
+        isIncome = TransactionTypes.isIncome(capture.typeId),
+        txOperationEpochDay = capture.operationEpochDay,
+        txAmountCents = amt,
+        reconciliations = allReconciliations,
+      )
     }
 
   val activeMerchants: List<MerchantEntity> by
@@ -309,12 +372,35 @@ data class FinanceUiState(
 
   val canSaveCapture: Boolean
     get() =
-      capture.amountCents > 0L &&
-        effectiveClassificationId != null &&
-        effectiveDetailId != null &&
-        effectiveAccountId != null
+      if (capture.isCreditPaymentMode) {
+        capture.amountCents > 0L &&
+          effectiveAccountId != null &&
+          capture.targetCreditAccountId != null
+      } else if (isReconciliationCapture) {
+        capture.amountCents >= 0L &&
+          effectiveClassificationId != null &&
+          effectiveDetailId != null &&
+          effectiveAccountId != null
+      } else {
+        capture.amountCents > 0L &&
+          effectiveClassificationId != null &&
+          effectiveDetailId != null &&
+          effectiveAccountId != null
+      }
 
-  val totalBalanceCents: Long by lazy(LazyThreadSafetyMode.NONE) { activeAccounts.sumOf { it.balanceCents } }
+  val creditAccounts: List<AccountEntity> by
+    lazy(LazyThreadSafetyMode.NONE) { activeAccounts.filter { it.effectiveIsCredit } }
+
+  val nonCreditAccounts: List<AccountEntity> by
+    lazy(LazyThreadSafetyMode.NONE) { activeAccounts.filter { !it.effectiveIsCredit } }
+
+  val creditTotals: com.example.domain.ConsolidatedCreditTotals by
+    lazy(LazyThreadSafetyMode.NONE) {
+      com.example.domain.CreditAndReconciliationRules.computeConsolidatedCreditTotals(allAccounts)
+    }
+
+  val totalBalanceCents: Long by
+    lazy(LazyThreadSafetyMode.NONE) { nonCreditAccounts.sumOf { it.balanceCents } }
 
   val classificationsById: Map<String, ClassificationEntity> by
     lazy(LazyThreadSafetyMode.NONE) { allClassifications.associateBy { it.id } }
@@ -339,6 +425,21 @@ data class FinanceUiState(
     )
   }
 
+  private fun isOperatingExpense(tx: FinanceTransactionEntity): Boolean {
+    return TransactionTypes.isExpense(tx.typeId) &&
+      !tx.isLineReserveOnly &&
+      tx.transactionKind != com.example.data.local.TransactionKinds.CREDIT_PAYMENT &&
+      tx.transactionKind != com.example.data.local.TransactionKinds.BALANCE_ADJUSTMENT &&
+      tx.transactionKind != com.example.data.local.TransactionKinds.INTERNAL_WITHDRAWAL
+  }
+
+  private fun isOperatingIncome(tx: FinanceTransactionEntity): Boolean {
+    return TransactionTypes.isIncome(tx.typeId) &&
+      !isWithdrawalTransaction(tx) &&
+      tx.transactionKind != com.example.data.local.TransactionKinds.BALANCE_ADJUSTMENT &&
+      tx.transactionKind != com.example.data.local.TransactionKinds.INTERNAL_WITHDRAWAL
+  }
+
   private fun effectiveAccountIdFor(tx: FinanceTransactionEntity): String {
     return com.example.domain.WithdrawalTransferRule.effectiveAccountId(
       tx = tx,
@@ -350,6 +451,9 @@ data class FinanceUiState(
 
   private fun transactionTouchesSelectedAccount(tx: FinanceTransactionEntity): Boolean {
     val filterAccId = selectedAccountFilterId ?: return true
+    if (tx.transactionKind == com.example.data.local.TransactionKinds.CREDIT_PAYMENT) {
+      return tx.accountId == filterAccId || tx.targetAccountId == filterAccId
+    }
     if (isWithdrawalTransaction(tx)) {
       val resolved =
         com.example.domain.WithdrawalTransferRule.resolveWithdrawalAccounts(
@@ -380,6 +484,8 @@ data class FinanceUiState(
         .sortedWith(dateComparator)
         .map { tx ->
           val isWithdrawal = isWithdrawalTransaction(tx)
+          val isCreditPayment =
+            tx.transactionKind == com.example.data.local.TransactionKinds.CREDIT_PAYMENT
           val effectiveAccId = effectiveAccountIdFor(tx)
           val resolved =
             if (isWithdrawal) {
@@ -389,27 +495,42 @@ data class FinanceUiState(
               )
             } else null
           val shortLabel =
-            if (resolved != null) {
-              val debitLbl = accMap[resolved.debitAccountId]?.shortLabel ?: "Débito"
-              val cashLbl = accMap[resolved.cashAccountId]?.shortLabel ?: "Efectivo"
-              "$debitLbl → $cashLbl"
-            } else {
-              accMap[effectiveAccId]?.shortLabel ?: "Cuenta"
+            when {
+              isCreditPayment && !tx.targetAccountId.isNullOrBlank() -> {
+                val srcLbl = accMap[tx.accountId]?.shortLabel ?: "Origen"
+                val dstLbl = accMap[tx.targetAccountId]?.shortLabel ?: "Crédito"
+                "$srcLbl → $dstLbl"
+              }
+              resolved != null -> {
+                val debitLbl = accMap[resolved.debitAccountId]?.shortLabel ?: "Débito"
+                val cashLbl = accMap[resolved.cashAccountId]?.shortLabel ?: "Efectivo"
+                "$debitLbl → $cashLbl"
+              }
+              else -> accMap[effectiveAccId]?.shortLabel ?: "Cuenta"
             }
           val isOutflow =
-            if (isWithdrawal) {
-              selectedAccountFilterId != null && selectedAccountFilterId == resolved?.debitAccountId
-            } else {
-              TransactionTypes.isExpense(tx.typeId)
+            when {
+              isCreditPayment -> selectedAccountFilterId == null || selectedAccountFilterId == tx.accountId
+              isWithdrawal -> selectedAccountFilterId != null && selectedAccountFilterId == resolved?.debitAccountId
+              else -> TransactionTypes.isExpense(tx.typeId)
             }
+          val isInformative =
+            isCreditPayment ||
+              tx.isLineReserveOnly ||
+              tx.transactionKind == com.example.data.local.TransactionKinds.BALANCE_ADJUSTMENT
           TransactionDisplay(
             entity = tx,
-            classificationName = classMap[tx.classificationId]?.name ?: "Sin clasificación",
-            detailName = detMap[tx.detailId]?.name ?: "Sin detalle",
+            classificationName =
+              if (isCreditPayment) "Pago a Crédito"
+              else classMap[tx.classificationId]?.name ?: "Sin clasificación",
+            detailName =
+              if (isCreditPayment) accMap[tx.targetAccountId]?.name ?: "Tarjeta / Préstamo"
+              else detMap[tx.detailId]?.name ?: "Sin detalle",
             accountName = accMap[effectiveAccId]?.name ?: "Cuenta",
             accountShortLabel = shortLabel,
             isWithdrawalTransfer = isWithdrawal,
             isEffectiveOutflow = isOutflow,
+            isInformativeOnly = isInformative,
           )
         }
         .filter { d ->
@@ -426,7 +547,7 @@ data class FinanceUiState(
     }
 
   /**
-   * Real income of the selected fiscal period, excluding internal withdrawals (Ingreso -> Otro -> Retiro).
+   * Real income of the selected fiscal period, excluding internal withdrawals and balance adjustments.
    */
   val periodIncomeCents: Long by
     lazy(LazyThreadSafetyMode.NONE) {
@@ -435,8 +556,7 @@ data class FinanceUiState(
           it.effectivePeriodKey() == selectedPeriod.key &&
             (selectedAccountFilterId == null ||
               effectiveAccountIdFor(it) == selectedAccountFilterId) &&
-            TransactionTypes.isIncome(it.typeId) &&
-            !isWithdrawalTransaction(it)
+            isOperatingIncome(it)
         }
         .sumOf { it.amountCents }
     }
@@ -448,7 +568,7 @@ data class FinanceUiState(
           it.effectivePeriodKey() == selectedPeriod.key &&
             (selectedAccountFilterId == null ||
               effectiveAccountIdFor(it) == selectedAccountFilterId) &&
-            TransactionTypes.isExpense(it.typeId)
+            isOperatingExpense(it)
         }
         .sumOf { it.amountCents }
     }
@@ -463,68 +583,63 @@ data class FinanceUiState(
       allTransactions.maxOfOrNull { it.effectivePeriodKey() }
     }
 
-  /**
-   * True only when there is captured transaction data in a fiscal period after selectedPeriod.
-   * Blocks navigating forward into periods without captured information (e.g. ene 2027+).
-   */
   val canNavigateNextPeriod: Boolean
     get() {
       val latest = latestCapturedPeriodKey ?: return false
       return selectedPeriod.next().key <= latest
     }
 
-  /**
-   * True when selectedPeriod is strictly earlier than currentFiscalPeriod (YYYY-MM lexical compare).
-   */
   val isSelectedPeriodReadOnly: Boolean
     get() = selectedPeriod.key < currentFiscalPeriod.key
 
   fun isTransactionEditable(tx: FinanceTransactionEntity): Boolean {
-    return tx.effectivePeriodKey() >= currentFiscalPeriod.key
+    return tx.effectivePeriodKey() >= currentFiscalPeriod.key &&
+      com.example.domain.CreditAndReconciliationRules.canEditTransaction(tx).isValid
   }
 
-  /**
-   * Computes the period-scoped net balance for each account in the given fiscal period (YYYY-MM),
-   * strictly from the transactions belonging to that period and applying WithdrawalTransferRule
-   * (DEBIT -monto, CASH +monto) on Ingreso -> Otro -> Retiro.
-   *
-   * Because withdrawals sum to 0 across accounts and are excluded from periodIncomeCents,
-   * the sum of all accounts in a period always equals (periodIncomeCents - periodExpenseCents).
-   */
+  fun isTransactionDeletable(tx: FinanceTransactionEntity): Boolean {
+    return tx.effectivePeriodKey() >= currentFiscalPeriod.key &&
+      com.example.domain.CreditAndReconciliationRules.canDeleteTransaction(tx).isValid
+  }
+
+  private fun computeBalanceDeltas(tx: FinanceTransactionEntity): Map<String, Long> {
+    if (!tx.reconcilesGapId.isNullOrBlank()) return emptyMap()
+    if (tx.transactionKind == com.example.data.local.TransactionKinds.CREDIT_PAYMENT &&
+      !tx.targetAccountId.isNullOrBlank()
+    ) {
+      return if (tx.accountId == tx.targetAccountId) emptyMap()
+      else mapOf(tx.accountId to -tx.amountCents, tx.targetAccountId to tx.amountCents)
+    }
+    if (tx.installmentNumber != null) {
+      val interest = (tx.interestPortionCents ?: 0L).coerceAtLeast(0L)
+      return if (interest > 0L) mapOf(tx.accountId to -interest) else emptyMap()
+    }
+    return com.example.domain.WithdrawalTransferRule.computeAccountBalanceDeltas(
+      tx = tx,
+      classificationsById = classificationsById,
+      detailsById = detailsById,
+      accounts = allAccounts,
+    )
+  }
+
   fun accountBalancesForPeriod(periodKey: String): Map<String, Long> {
-    val classMap = classificationsById
-    val detMap = detailsById
     val map = HashMap<String, Long>()
     allTransactions
       .filter { it.effectivePeriodKey() == periodKey }
       .forEach { tx ->
-        val deltas =
-          com.example.domain.WithdrawalTransferRule.computeAccountBalanceDeltas(
-            tx = tx,
-            classificationsById = classMap,
-            detailsById = detMap,
-            accounts = allAccounts,
-          )
-        deltas.forEach { (accId, delta) ->
+        computeBalanceDeltas(tx).forEach { (accId, delta) ->
           map[accId] = (map[accId] ?: 0L) + delta
         }
       }
     return map
   }
 
-  /**
-   * Period-scoped balance for each account in the selected fiscal period (Resumen de Cuentas).
-   */
   val periodAccountBalancesCents: Map<String, Long> by
     lazy(LazyThreadSafetyMode.NONE) { accountBalancesForPeriod(selectedPeriod.key) }
 
   fun periodAccountBalanceCents(accountId: String): Long =
     periodAccountBalancesCents[accountId] ?: 0L
 
-  /**
-   * Period-scoped balance for each account in the Capture screen's active fiscal period
-   * (derived from capture.operationEpochDay).
-   */
   val capturePeriodAccountBalancesCents: Map<String, Long> by
     lazy(LazyThreadSafetyMode.NONE) {
       val captureKey = capture.fiscalPeriod.key
@@ -538,13 +653,6 @@ data class FinanceUiState(
   fun captureAccountBalanceCents(accountId: String): Long =
     capturePeriodAccountBalancesCents[accountId] ?: 0L
 
-  /**
-   * Net available balance for the selected fiscal period:
-   * - When a specific account filter is selected, reflects that account's period balance
-   *   (including any internal withdrawal transfers into CASH or out of DEBIT).
-   * - When no account filter is selected, reflects netCashFlowCents (periodIncomeCents - periodExpenseCents),
-   *   where internal withdrawals cancel out (-monto + monto = 0).
-   */
   val periodNetBalanceCents: Long by
     lazy(LazyThreadSafetyMode.NONE) {
       val filterAccId = selectedAccountFilterId
@@ -555,31 +663,18 @@ data class FinanceUiState(
       }
     }
 
-  /**
-   * Cumulative balance up to and including the selected fiscal period.
-   * Respects selectedAccountFilterId when an account tile is active.
-   */
   val accumulatedBalanceUpToSelectedPeriodCents: Long by
     lazy(LazyThreadSafetyMode.NONE) {
-      val classMap = classificationsById
-      val detMap = detailsById
-      val activeIds = activeAccounts.map { it.id }.toSet()
+      val liquidIds = nonCreditAccounts.map { it.id }.toSet()
       val filterAccId = selectedAccountFilterId
       var total = 0L
       allTransactions
         .filter { it.effectivePeriodKey() <= selectedPeriod.key }
         .forEach { tx ->
-          val deltas =
-            com.example.domain.WithdrawalTransferRule.computeAccountBalanceDeltas(
-              tx = tx,
-              classificationsById = classMap,
-              detailsById = detMap,
-              accounts = allAccounts,
-            )
-          deltas.forEach { (accId, delta) ->
+          computeBalanceDeltas(tx).forEach { (accId, delta) ->
             if (filterAccId != null) {
               if (accId == filterAccId) total += delta
-            } else if (accId in activeIds) {
+            } else if (accId in liquidIds) {
               total += delta
             }
           }
@@ -598,15 +693,14 @@ data class FinanceUiState(
 
   private fun buildBreakdown(typeId: String, totalForType: Long): List<CategoryStat> {
     val classMap = classificationsById
-    val targetCode = TransactionTypes.codeFor(typeId)
+    val isInc = TransactionTypes.isIncome(typeId)
     val grouped =
       allTransactions
         .filter {
           it.effectivePeriodKey() == selectedPeriod.key &&
             (selectedAccountFilterId == null ||
               effectiveAccountIdFor(it) == selectedAccountFilterId) &&
-            TransactionTypes.codeFor(it.typeId) == targetCode &&
-            !isWithdrawalTransaction(it)
+            (if (isInc) isOperatingIncome(it) else isOperatingExpense(it))
         }
         .groupBy { it.classificationId }
     return grouped
@@ -749,8 +843,16 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         repository.scheduledRules,
         repository.budgets,
         repository.budgetItems,
-      ) { m, r, b, bi ->
-        CatalogExtrasSnapshot(merchants = m, rules = r, budgets = b, budgetItems = bi)
+        combine(repository.creditPlans, repository.reconciliations) { cp, rec -> cp to rec },
+      ) { m, r, b, bi, cpRec ->
+        CatalogExtrasSnapshot(
+          merchants = m,
+          rules = r,
+          budgets = b,
+          budgetItems = bi,
+          creditPlans = cpRec.first,
+          reconciliations = cpRec.second,
+        )
       },
     ) { types, classifications, details, accounts, extras ->
       CatalogSnapshot(
@@ -762,6 +864,8 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         rules = extras.rules,
         budgets = extras.budgets,
         budgetItems = extras.budgetItems,
+        creditPlans = extras.creditPlans,
+        reconciliations = extras.reconciliations,
       )
     }
 
@@ -830,6 +934,8 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
           allScheduledRules = catalogs.rules,
           allBudgets = catalogs.budgets,
           allBudgetItems = catalogs.budgetItems,
+          allCreditPlans = catalogs.creditPlans,
+          allReconciliations = catalogs.reconciliations,
           allTransactions = txs,
           selectedPeriod = controls.period,
           selectedAccountFilterId = controls.accountFilterId,
@@ -1102,6 +1208,54 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     captureForm.update { it.copy(selectedAccountId = accountId) }
   }
 
+  fun setPaymentMode(mode: String) {
+    captureForm.update { it.copy(paymentMode = mode) }
+  }
+
+  fun setInstallmentsTotalInput(value: String) {
+    captureForm.update { it.copy(installmentsTotalInput = value.filter { ch -> ch.isDigit() }.take(3)) }
+  }
+
+  fun setGracePeriodsInput(value: String) {
+    captureForm.update { it.copy(gracePeriodsInput = value.filter { ch -> ch.isDigit() }.take(2)) }
+  }
+
+  fun setTotalPayableInput(value: String) {
+    captureForm.update { it.copy(totalPayableInput = value) }
+  }
+
+  fun toggleCreditPaymentMode(enabled: Boolean, preselectedTargetAccountId: String? = null) {
+    val state = uiState.value
+    captureForm.update { form ->
+      val defaultCreditId =
+        preselectedTargetAccountId
+          ?: form.targetCreditAccountId?.takeIf { id -> state.creditAccounts.any { it.id == id } }
+          ?: state.creditAccounts.firstOrNull()?.id
+      val defaultSourceId =
+        form.selectedAccountId?.takeIf { id -> state.nonCreditAccounts.any { it.id == id } }
+          ?: state.nonCreditAccounts.firstOrNull()?.id
+      form.copy(
+        isCreditPaymentMode = enabled,
+        typeId = if (enabled) TransactionTypes.GASTO_UUID else form.typeId,
+        selectedAccountId = if (enabled) defaultSourceId else form.selectedAccountId,
+        targetCreditAccountId = if (enabled) defaultCreditId else null,
+      )
+    }
+  }
+
+  fun selectTargetCreditAccount(accountId: String) {
+    captureForm.update { it.copy(targetCreditAccountId = accountId) }
+  }
+
+  fun openPayCreditForAccount(creditAccountId: String) {
+    toggleCreditPaymentMode(enabled = true, preselectedTargetAccountId = creditAccountId)
+    currentTab.value = MainTab.CAPTURAR
+  }
+
+  fun setSelectedReconcilesGapId(gapId: String?) {
+    captureForm.update { it.copy(selectedReconcilesGapId = gapId) }
+  }
+
   fun setOperationDate(epochDay: Long) {
     captureForm.update { it.copy(operationEpochDay = epochDay) }
   }
@@ -1283,15 +1437,157 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
   fun saveCapturedTransaction() {
     val state = uiState.value
     if (!state.canSaveCapture) return
-    val classId = state.effectiveClassificationId ?: return
-    val detailId = state.effectiveDetailId ?: return
     val accountId = state.effectiveAccountId ?: return
+    val account = state.accountsById[accountId] ?: return
     val amountCents = state.capture.amountCents
     val fiscalPeriod = state.capture.fiscalPeriod
     val merchant = state.capture.merchantName.trim().ifEmpty { null }
     val note = state.capture.note.trim().ifEmpty { null }
 
-    val (tx, isWithdrawal) =
+    if (state.capture.isCreditPaymentMode) {
+      val targetId = state.capture.targetCreditAccountId ?: return
+      val targetAccount = state.accountsById[targetId] ?: return
+      val validation =
+        com.example.domain.CreditAndReconciliationRules.validateTransaction(
+          typeId = TransactionTypes.GASTO_UUID,
+          account = account,
+          targetAccount = targetAccount,
+          transactionKind = com.example.data.local.TransactionKinds.CREDIT_PAYMENT,
+          amountCents = amountCents,
+        )
+      if (!validation.isValid) {
+        _snackbarMessages.tryEmit(validation.errorMessage ?: "Pago a crédito inválido")
+        return
+      }
+      val fallbackCls =
+        state.classificationsById.values.firstOrNull { TransactionTypes.isExpense(it.typeId) }
+          ?: return
+      val fallbackDet =
+        state.allDetails.firstOrNull { it.classificationId == fallbackCls.id } ?: return
+      val now = System.currentTimeMillis()
+      val tx =
+        FinanceTransactionEntity(
+          id = UUID.randomUUID().toString(),
+          createdAtMillis = now,
+          operationEpochDay = state.capture.operationEpochDay,
+          fiscalPeriodKey = fiscalPeriod.key,
+          fiscalPeriodLabel = fiscalPeriod.label,
+          typeId = TransactionTypes.GASTO_UUID,
+          classificationId = fallbackCls.id,
+          detailId = fallbackDet.id,
+          accountId = account.id,
+          targetAccountId = targetAccount.id,
+          transactionKind = com.example.data.local.TransactionKinds.CREDIT_PAYMENT,
+          merchantName = merchant ?: targetAccount.name,
+          amountCents = amountCents,
+          note = note,
+          updatedAtMillis = now,
+          syncStatus = SyncStatus.PENDING,
+          syncedAtMillis = null,
+        )
+      viewModelScope.launch {
+        repository.recordTransaction(tx, ensureMerchantName = null)
+        val formatted = FiscalPeriodCalculator.formatMxn(amountCents)
+        _snackbarMessages.tryEmit(
+          "Abono registrado ($formatted • ${account.shortLabel} → ${targetAccount.shortLabel})"
+        )
+        captureForm.update {
+          it.copy(
+            amountInput = "",
+            merchantName = "",
+            note = "",
+            showNoteField = false,
+            isCreditPaymentMode = false,
+          )
+        }
+        selectedPeriod.value = fiscalPeriod
+      }
+      return
+    }
+
+    val classId = state.effectiveClassificationId ?: return
+    val detailId = state.effectiveDetailId ?: return
+    val ajusteKind = state.activeAjusteKind
+
+    if (ajusteKind == com.example.domain.AjusteDetailKind.CASH_RECONCILIATION ||
+      ajusteKind == com.example.domain.AjusteDetailKind.DEBIT_RECONCILIATION
+    ) {
+      if (!com.example.domain.CreditAndReconciliationRules.isAccountAllowedForAjuste(ajusteKind, account)) {
+        _snackbarMessages.tryEmit("Cuenta incompatible para este tipo de arqueo.")
+        return
+      }
+      val recKind =
+        if (ajusteKind == com.example.domain.AjusteDetailKind.CASH_RECONCILIATION)
+          com.example.data.local.ReconciliationKinds.CASH
+        else com.example.data.local.ReconciliationKinds.DEBIT
+      viewModelScope.launch {
+        val rec =
+          repository.recordReconciliation(
+            account = account,
+            reconciliationKind = recKind,
+            declaredBalanceCents = amountCents,
+            operationEpochDay = state.capture.operationEpochDay,
+          )
+        val msg =
+          when {
+            rec.discrepancyCents == 0L ->
+              "Arqueo cuadrado en ${account.shortLabel}: ${FiscalPeriodCalculator.formatMxn(amountCents)}"
+            rec.discrepancyCents < 0L ->
+              "Arqueo en ${account.shortLabel}: faltante de ${FiscalPeriodCalculator.formatMxn(rec.absDiscrepancyCents)}"
+            else ->
+              "Arqueo en ${account.shortLabel}: sobrante de ${FiscalPeriodCalculator.formatMxn(rec.absDiscrepancyCents)}"
+          }
+        _snackbarMessages.tryEmit(msg)
+        captureForm.update {
+          it.copy(
+            amountInput = "",
+            merchantName = "",
+            note = "",
+            showNoteField = false,
+            selectedReconcilesGapId = null,
+          )
+        }
+        selectedPeriod.value = fiscalPeriod
+      }
+      return
+    }
+
+    if (ajusteKind == com.example.domain.AjusteDetailKind.LOST_EXPENSE && account.effectiveIsCredit) {
+      _snackbarMessages.tryEmit("Ajuste -> Perdido solo aplica en cuentas líquidas.")
+      return
+    }
+
+    val paymentMode = if (account.effectiveIsCredit) state.capture.paymentMode else null
+    val installmentsTotal =
+      if (account.effectiveIsCredit && paymentMode != com.example.data.local.PaymentModes.NORMAL) {
+        state.capture.installmentsTotal
+      } else null
+    val gracePeriods =
+      if (account.effectiveIsCredit && paymentMode == com.example.data.local.PaymentModes.DEFERRED) {
+        state.capture.gracePeriods
+      } else null
+    val totalPayableCents =
+      if (account.effectiveIsCredit && paymentMode == com.example.data.local.PaymentModes.DEFERRED) {
+        state.capture.totalPayableCents
+      } else null
+
+    val creditValidation =
+      com.example.domain.CreditAndReconciliationRules.validateTransaction(
+        typeId = state.capture.typeId,
+        account = account,
+        transactionKind = com.example.data.local.TransactionKinds.STANDARD,
+        amountCents = amountCents,
+        paymentMode = paymentMode,
+        installmentsTotal = installmentsTotal,
+        gracePeriods = gracePeriods,
+        totalPayableCents = totalPayableCents,
+      )
+    if (!creditValidation.isValid) {
+      _snackbarMessages.tryEmit(creditValidation.errorMessage ?: "Operación de crédito inválida")
+      return
+    }
+
+    val (baseTx, isWithdrawal) =
       buildValidatedTransaction(
         state = state,
         operationEpochDay = state.capture.operationEpochDay,
@@ -1305,20 +1601,58 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         note = note,
       ) ?: return
 
+    val tx =
+      baseTx.copy(
+        paymentMode = paymentMode,
+        installmentsTotal = installmentsTotal,
+        gracePeriods = gracePeriods,
+        totalPayableCents = totalPayableCents,
+      )
+
+    val selectedGap =
+      state.capture.selectedReconcilesGapId?.let { gapId ->
+        state.compatibleOpenReconciliations.firstOrNull { it.id == gapId }
+      }
+
     viewModelScope.launch {
-      repository.recordTransaction(tx, ensureMerchantName = merchant)
-      checkAndNotifyBudgetAlerts(state, tx)
-      val formatted = FiscalPeriodCalculator.formatMxn(amountCents)
-      val message =
-        if (isWithdrawal) {
-          "Retiro registrado ($formatted • Débito → Efectivo • ${fiscalPeriod.label})"
-        } else {
-          val prefix = if (TransactionTypes.isExpense(tx.typeId)) "Gasto" else "Ingreso"
-          "$prefix guardado ($formatted • ${fiscalPeriod.label})"
-        }
-      _snackbarMessages.tryEmit(message)
+      if (selectedGap != null) {
+        repository.explainReconciliationWithTransaction(
+          reconciliation = selectedGap,
+          tx = tx,
+          ensureMerchantName = merchant,
+        )
+        val formatted = FiscalPeriodCalculator.formatMxn(amountCents)
+        _snackbarMessages.tryEmit(
+          "Movimiento guardado ($formatted) y descontado del ajuste pendiente"
+        )
+      } else {
+        repository.recordTransaction(tx, ensureMerchantName = merchant)
+        val formatted = FiscalPeriodCalculator.formatMxn(amountCents)
+        val warningSuffix =
+          if (creditValidation.warnings.contains("CREDIT_LIMIT_EXCEEDED")) " • ⚠ Sobregiro de línea"
+          else ""
+        val message =
+          if (isWithdrawal) {
+            "Retiro registrado ($formatted • Débito → Efectivo • ${fiscalPeriod.label})"
+          } else {
+            val prefix = if (TransactionTypes.isExpense(tx.typeId)) "Gasto" else "Ingreso"
+            "$prefix guardado ($formatted • ${fiscalPeriod.label})$warningSuffix"
+          }
+        _snackbarMessages.tryEmit(message)
+      }
+      if (!tx.isLineReserveOnly && paymentMode != com.example.data.local.PaymentModes.MSI && paymentMode != com.example.data.local.PaymentModes.DEFERRED) {
+        checkAndNotifyBudgetAlerts(state, tx)
+      }
       captureForm.update {
-        it.copy(amountInput = "", merchantName = "", note = "", showNoteField = false)
+        it.copy(
+          amountInput = "",
+          merchantName = "",
+          note = "",
+          showNoteField = false,
+          paymentMode = com.example.data.local.PaymentModes.NORMAL,
+          totalPayableInput = "",
+          selectedReconcilesGapId = null,
+        )
       }
       selectedPeriod.value = fiscalPeriod
     }
@@ -2173,6 +2507,8 @@ private data class CatalogExtrasSnapshot(
   val rules: List<ScheduledRuleEntity>,
   val budgets: List<BudgetEntity>,
   val budgetItems: List<BudgetItemEntity>,
+  val creditPlans: List<com.example.data.local.CreditInstallmentPlanEntity>,
+  val reconciliations: List<com.example.data.local.AccountReconciliationEntity>,
 )
 
 private data class CatalogSnapshot(
@@ -2184,6 +2520,8 @@ private data class CatalogSnapshot(
   val rules: List<ScheduledRuleEntity>,
   val budgets: List<BudgetEntity>,
   val budgetItems: List<BudgetItemEntity>,
+  val creditPlans: List<com.example.data.local.CreditInstallmentPlanEntity>,
+  val reconciliations: List<com.example.data.local.AccountReconciliationEntity>,
 )
 
 private data class FilterControlsSnapshot(

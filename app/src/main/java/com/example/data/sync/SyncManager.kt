@@ -498,6 +498,7 @@ class SyncManager(
         queueIds = batch.includedQueueIds,
         transactionIds = batch.includedTransactionIds,
         syncedAtMillis = now,
+        reconciliationIds = batch.includedReconciliationIds,
       )
       return BatchApplyOutcome(syncedCount = batch.totalItems, failedCount = 0)
     }
@@ -522,6 +523,7 @@ class SyncManager(
         queueIds = batch.includedQueueIds,
         transactionIds = batch.includedTransactionIds,
         syncedAtMillis = now,
+        reconciliationIds = batch.includedReconciliationIds,
       )
       return BatchApplyOutcome(
         syncedCount = batch.totalItems,
@@ -542,11 +544,14 @@ class SyncManager(
         .map { it.id }
     val succeededTxIds = batch.includedTransactionIds.filter { it !in failedIds }
     val failedTxIds = batch.includedTransactionIds.filter { it in failedIds }
+    val succeededRecIds = batch.includedReconciliationIds.filter { it !in failedIds }
+    val failedRecIds = batch.includedReconciliationIds.filter { it in failedIds }
 
     dao.markBatchSyncedAtomic(
       queueIds = succeededQueueIds,
       transactionIds = succeededTxIds,
       syncedAtMillis = now,
+      reconciliationIds = succeededRecIds,
     )
     if (failedQueueIds.isNotEmpty()) {
       failedQueueIds.chunked(500).forEach { chunk ->
@@ -555,6 +560,9 @@ class SyncManager(
     }
     if (failedTxIds.isNotEmpty()) {
       failedTxIds.chunked(500).forEach { chunk -> dao.markTransactionsFailed(chunk) }
+    }
+    if (failedRecIds.isNotEmpty()) {
+      failedRecIds.chunked(500).forEach { chunk -> dao.markReconciliationsFailed(chunk) }
     }
     return BatchApplyOutcome(
       syncedCount = (batch.totalItems - failedIds.size).coerceAtLeast(0),
@@ -633,6 +641,9 @@ class SyncManager(
     changes.optJSONArray("accounts")?.let { arr ->
       for (i in 0 until arr.length()) {
         val o = arr.optJSONObject(i) ?: continue
+        val accountKind = o.optString("accountKind", "DEBIT")
+        val isCredit =
+          o.optBoolean("isCredit", false) || accountKind.equals("CREDIT", ignoreCase = true)
         accountsList.add(
           AccountEntity(
             id = o.getString("id"),
@@ -640,12 +651,17 @@ class SyncManager(
             shortLabel = o.optString("shortLabel", o.getString("name")),
             balanceCents = o.optLong("balanceCents", 0L),
             currency = o.optString("currency", "MXN"),
-            accountKind = o.optString("accountKind", "DEBIT"),
+            accountKind = accountKind,
             sortOrder = o.optInt("sortOrder", i),
             isActive = o.optBoolean("isActive", true),
             isPinned = o.optBoolean("isPinned", false),
             isDefault = o.optBoolean("default", false),
             deletedAtMillis = optDeletedMillis(o),
+            isCredit = isCredit,
+            creditSubtype = if (o.isNull("creditSubtype")) null else o.optString("creditSubtype").takeIf { it.isNotBlank() },
+            creditLimitCents = if (o.isNull("creditLimitCents")) null else o.optLong("creditLimitCents"),
+            cutoffDay = if (o.isNull("cutoffDay")) null else o.optInt("cutoffDay"),
+            paymentDueDay = if (o.isNull("paymentDueDay")) null else o.optInt("paymentDueDay"),
           )
         )
       }
@@ -692,6 +708,12 @@ class SyncManager(
               if (o.isNull("snoozedUntilEpochDay")) null else o.optLong("snoozedUntilEpochDay"),
             isDefault = o.optBoolean("default", false),
             deletedAtMillis = optDeletedMillis(o),
+            ruleKind = o.optString("ruleKind", "RECURRING").ifBlank { "RECURRING" },
+            installmentPlanId = if (o.isNull("installmentPlanId")) null else o.optString("installmentPlanId").takeIf { it.isNotBlank() },
+            totalInstallments = if (o.isNull("totalInstallments")) null else o.optInt("totalInstallments"),
+            executedInstallments = o.optInt("executedInstallments", 0),
+            startFiscalPeriodKey = if (o.isNull("startFiscalPeriodKey")) null else o.optString("startFiscalPeriodKey").takeIf { it.isNotBlank() },
+            autoExecute = o.optBoolean("autoExecute", false),
           )
         )
       }
@@ -729,6 +751,19 @@ class SyncManager(
             syncedAtMillis = now,
             isDefault = o.optBoolean("default", false),
             deletedAtMillis = optDeletedMillis(o),
+            transactionKind = o.optString("transactionKind", "STANDARD").ifBlank { "STANDARD" },
+            targetAccountId = if (o.isNull("targetAccountId")) null else o.optString("targetAccountId").takeIf { it.isNotBlank() },
+            paymentMode = if (o.isNull("paymentMode")) null else o.optString("paymentMode").takeIf { it.isNotBlank() },
+            installmentsTotal = if (o.isNull("installmentsTotal")) null else o.optInt("installmentsTotal"),
+            gracePeriods = if (o.isNull("gracePeriods")) null else o.optInt("gracePeriods"),
+            totalPayableCents = if (o.isNull("totalPayableCents")) null else o.optLong("totalPayableCents"),
+            installmentPlanId = if (o.isNull("installmentPlanId")) null else o.optString("installmentPlanId").takeIf { it.isNotBlank() },
+            installmentNumber = if (o.isNull("installmentNumber")) null else o.optInt("installmentNumber"),
+            isLineReserveOnly = o.optBoolean("isLineReserveOnly", false),
+            principalPortionCents = if (o.isNull("principalPortionCents")) null else o.optLong("principalPortionCents"),
+            interestPortionCents = if (o.isNull("interestPortionCents")) null else o.optLong("interestPortionCents"),
+            reconciliationId = if (o.isNull("reconciliationId")) null else o.optString("reconciliationId").takeIf { it.isNotBlank() },
+            reconcilesGapId = if (o.isNull("reconcilesGapId")) null else o.optString("reconcilesGapId").takeIf { it.isNotBlank() },
           )
         )
       }
@@ -788,6 +823,73 @@ class SyncManager(
       }
     }
 
+    val creditPlansList = mutableListOf<com.example.data.local.CreditInstallmentPlanEntity>()
+    changes.optJSONArray("creditInstallmentPlans")?.let { arr ->
+      for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        val created = o.optLong("createdAtMillis", now)
+        val updated = o.optLong("updatedAtMillis", created)
+        creditPlansList.add(
+          com.example.data.local.CreditInstallmentPlanEntity(
+            id = o.getString("id"),
+            accountId = o.getString("accountId"),
+            originTransactionId = o.getString("originTransactionId"),
+            paymentMode = o.optString("paymentMode", "MSI"),
+            principalCents = o.optLong("principalCents", 0L),
+            totalPayableCents = o.optLong("totalPayableCents", 0L),
+            installmentsTotal = o.optInt("installmentsTotal", 2),
+            gracePeriods = o.optInt("gracePeriods", 0),
+            executedInstallments = o.optInt("executedInstallments", 0),
+            nextExecutionPeriodKey =
+              if (o.isNull("nextExecutionPeriodKey")) null
+              else o.optString("nextExecutionPeriodKey").takeIf { it.isNotBlank() },
+            status = o.optString("status", "ACTIVE"),
+            createdAtMillis = created,
+            updatedAtMillis = updated,
+            deletedAtMillis = optDeletedMillis(o),
+          )
+        )
+      }
+    }
+
+    val reconciliationsList = mutableListOf<com.example.data.local.AccountReconciliationEntity>()
+    changes.optJSONArray("accountReconciliations")?.let { arr ->
+      for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        val created = o.optLong("createdAtMillis", now)
+        val updated = o.optLong("updatedAtMillis", created)
+        val opEpochDay = o.optLong("operationEpochDay")
+        val periodKey =
+          o.optString("fiscalPeriodKey").trim().ifBlank {
+            com.example.domain.FiscalPeriodCalculator.computeFiscalPeriod(opEpochDay).key
+          }
+        reconciliationsList.add(
+          com.example.data.local.AccountReconciliationEntity(
+            id = o.getString("id"),
+            accountId = o.getString("accountId"),
+            reconciliationKind = o.optString("reconciliationKind", "CASH"),
+            operationEpochDay = opEpochDay,
+            fiscalPeriodKey = periodKey,
+            previousBalanceCents = o.optLong("previousBalanceCents", 0L),
+            declaredBalanceCents = o.optLong("declaredBalanceCents", 0L),
+            discrepancyCents = o.optLong("discrepancyCents", 0L),
+            absDiscrepancyCents = o.optLong("absDiscrepancyCents", 0L),
+            explainedCents = o.optLong("explainedCents", 0L),
+            remainingUnexplainedCents = o.optLong("remainingUnexplainedCents", 0L),
+            status = o.optString("status", "UNEXPLAINED"),
+            adjustmentTransactionId =
+              if (o.isNull("adjustmentTransactionId")) null
+              else o.optString("adjustmentTransactionId").takeIf { it.isNotBlank() },
+            syncStatus = SyncStatus.SYNCED,
+            syncedAtMillis = now,
+            createdAtMillis = created,
+            updatedAtMillis = updated,
+            deletedAtMillis = optDeletedMillis(o),
+          )
+        )
+      }
+    }
+
     dao.applyPullChangesAtomic(
       types = typesList,
       classifications = classificationsList,
@@ -798,6 +900,8 @@ class SyncManager(
       transactions = transactionsList,
       budgets = budgetsList,
       budgetItems = budgetItemsList,
+      creditPlans = creditPlansList,
+      reconciliations = reconciliationsList,
     )
 
     val count =
@@ -809,7 +913,9 @@ class SyncManager(
         rulesList.size +
         transactionsList.size +
         budgetsList.size +
-        budgetItemsList.size
+        budgetItemsList.size +
+        creditPlansList.size +
+        reconciliationsList.size
 
     return PullApplyOutcome(appliedCount = count, serverTimestampMillis = serverTs)
   }

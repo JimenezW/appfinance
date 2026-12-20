@@ -145,6 +145,34 @@ object SyncUrlHelper {
 
   fun bankStatementsUploadUrl(rawUrl: String): String =
     "${normalizeBaseUrl(rawUrl)}/api/v1/bank-statements/upload"
+
+  fun scheduledRulesUrl(rawUrl: String, syncDue: Boolean = false): String {
+    val base = "${normalizeBaseUrl(rawUrl)}/api/v1/scheduled-rules"
+    return if (syncDue) "$base?syncDue=true" else base
+  }
+
+  fun creditPlansUrl(rawUrl: String, syncDue: Boolean = false): String {
+    val base = "${normalizeBaseUrl(rawUrl)}/api/v1/credit-plans"
+    return if (syncDue) "$base?syncDue=true" else base
+  }
+
+  fun cancelCreditPlanUrl(rawUrl: String, planId: String): String =
+    "${normalizeBaseUrl(rawUrl)}/api/v1/credit-plans/$planId/cancel"
+
+  fun reconcileAccountUrl(rawUrl: String, accountId: String): String =
+    "${normalizeBaseUrl(rawUrl)}/api/v1/accounts/$accountId/reconcile"
+
+  fun explainReconciliationUrl(rawUrl: String, reconciliationId: String): String =
+    "${normalizeBaseUrl(rawUrl)}/api/v1/reconciliations/$reconciliationId/explain"
+
+  fun deleteReconciliationUrl(rawUrl: String, reconciliationId: String): String =
+    "${normalizeBaseUrl(rawUrl)}/api/v1/reconciliations/$reconciliationId"
+
+  fun analyticsSummaryUrl(rawUrl: String, periodKey: String? = null): String {
+    val base = "${normalizeBaseUrl(rawUrl)}/api/v1/analytics/summary"
+    val clean = periodKey?.trim().orEmpty()
+    return if (clean.isNotEmpty()) "$base?periodKey=$clean" else base
+  }
 }
 
 class OkHttpSyncTransport(

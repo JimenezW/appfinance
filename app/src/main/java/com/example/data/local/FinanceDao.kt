@@ -31,6 +31,9 @@ interface FinanceDao {
   )
   fun observeAllClassifications(): Flow<List<ClassificationEntity>>
 
+  @Query("SELECT * FROM classifications WHERE deletedAtMillis IS NULL")
+  suspend fun getAllClassificationsOnce(): List<ClassificationEntity>
+
   @Upsert
   suspend fun insertClassification(item: ClassificationEntity)
 
@@ -224,6 +227,16 @@ interface FinanceDao {
   )
   suspend fun markTransactionsFailed(ids: List<String>)
 
+  @Query(
+    "UPDATE account_reconciliations SET syncStatus = 'SYNCED', syncedAtMillis = :syncedAtMillis WHERE id IN (:ids)"
+  )
+  suspend fun markReconciliationsSynced(ids: List<String>, syncedAtMillis: Long)
+
+  @Query(
+    "UPDATE account_reconciliations SET syncStatus = 'FAILED' WHERE id IN (:ids) AND syncStatus != 'SYNCED'"
+  )
+  suspend fun markReconciliationsFailed(ids: List<String>)
+
   @Query("DELETE FROM sync_queue")
   suspend fun deleteAllSyncQueue()
 
@@ -252,8 +265,23 @@ interface FinanceDao {
   }
 
   private suspend fun computeBalanceDeltasForTx(tx: FinanceTransactionEntity): Map<String, Long> {
+    if (!tx.reconcilesGapId.isNullOrBlank()) {
+      return emptyMap()
+    }
+    if (tx.transactionKind == TransactionKinds.CREDIT_PAYMENT && !tx.targetAccountId.isNullOrBlank()) {
+      return if (tx.accountId == tx.targetAccountId) emptyMap()
+      else
+        mapOf(
+          tx.accountId to -tx.amountCents,
+          tx.targetAccountId to tx.amountCents,
+        )
+    }
+    if (tx.installmentNumber != null) {
+      val interest = (tx.interestPortionCents ?: 0L).coerceAtLeast(0L)
+      return if (interest > 0L) mapOf(tx.accountId to -interest) else emptyMap()
+    }
     val isInc = isIncomeType(tx.typeId)
-    if (isInc) {
+    if (isInc && tx.transactionKind != TransactionKinds.BALANCE_ADJUSTMENT) {
       val clsName = getClassificationNameById(tx.classificationId)
       val detName = getDetailNameById(tx.detailId)
       if (
@@ -407,6 +435,7 @@ interface FinanceDao {
     queueIds: List<Long>,
     transactionIds: List<String>,
     syncedAtMillis: Long,
+    reconciliationIds: List<String> = emptyList(),
   ) {
     if (queueIds.isNotEmpty()) {
       queueIds.chunked(500).forEach { chunk ->
@@ -416,6 +445,11 @@ interface FinanceDao {
     if (transactionIds.isNotEmpty()) {
       transactionIds.chunked(500).forEach { chunk ->
         markTransactionsSynced(chunk, syncedAtMillis)
+      }
+    }
+    if (reconciliationIds.isNotEmpty()) {
+      reconciliationIds.chunked(500).forEach { chunk ->
+        markReconciliationsSynced(chunk, syncedAtMillis)
       }
     }
   }
@@ -474,6 +508,103 @@ interface FinanceDao {
   @Query("DELETE FROM budgets")
   suspend fun deleteAllBudgets()
 
+  // --- Credit Installment Plans ---
+  @Query(
+    "SELECT * FROM credit_installment_plans WHERE deletedAtMillis IS NULL ORDER BY createdAtMillis DESC"
+  )
+  fun observeAllCreditPlans(): Flow<List<CreditInstallmentPlanEntity>>
+
+  @Query(
+    "SELECT * FROM credit_installment_plans WHERE deletedAtMillis IS NULL ORDER BY createdAtMillis DESC"
+  )
+  suspend fun getAllCreditPlansOnce(): List<CreditInstallmentPlanEntity>
+
+  @Upsert
+  suspend fun insertCreditPlan(plan: CreditInstallmentPlanEntity)
+
+  @Upsert
+  suspend fun insertCreditPlans(plans: List<CreditInstallmentPlanEntity>)
+
+  @Query(
+    "UPDATE credit_installment_plans SET deletedAtMillis = :deletedAtMillis, updatedAtMillis = :deletedAtMillis WHERE id = :id"
+  )
+  suspend fun softDeleteCreditPlan(id: String, deletedAtMillis: Long)
+
+  @Query("DELETE FROM credit_installment_plans")
+  suspend fun deleteAllCreditPlans()
+
+  // --- Account Reconciliations ---
+  @Query(
+    "SELECT * FROM account_reconciliations WHERE deletedAtMillis IS NULL ORDER BY operationEpochDay DESC, createdAtMillis DESC"
+  )
+  fun observeAllReconciliations(): Flow<List<AccountReconciliationEntity>>
+
+  @Query(
+    "SELECT * FROM account_reconciliations WHERE deletedAtMillis IS NULL ORDER BY operationEpochDay DESC, createdAtMillis DESC"
+  )
+  suspend fun getAllReconciliationsOnce(): List<AccountReconciliationEntity>
+
+  @Query("SELECT * FROM account_reconciliations WHERE id = :id LIMIT 1")
+  suspend fun getReconciliationByIdOnce(id: String): AccountReconciliationEntity?
+
+  @Query("SELECT * FROM finance_transactions WHERE id = :id LIMIT 1")
+  suspend fun getTransactionByIdOnce(id: String): FinanceTransactionEntity?
+
+  @Upsert
+  suspend fun insertReconciliation(reconciliation: AccountReconciliationEntity)
+
+  @Upsert
+  suspend fun insertReconciliations(reconciliations: List<AccountReconciliationEntity>)
+
+  @Query(
+    "UPDATE account_reconciliations SET deletedAtMillis = :deletedAtMillis, updatedAtMillis = :deletedAtMillis WHERE id = :id"
+  )
+  suspend fun softDeleteReconciliation(id: String, deletedAtMillis: Long)
+
+  @Query("DELETE FROM account_reconciliations")
+  suspend fun deleteAllReconciliations()
+
+  @Transaction
+  suspend fun recordReconciliationWithQueueAtomic(
+    reconciliation: AccountReconciliationEntity,
+    adjustmentTx: FinanceTransactionEntity?,
+    queueItems: List<SyncQueueItemEntity>,
+  ) {
+    insertReconciliation(reconciliation)
+    if (adjustmentTx != null) {
+      insertTransactionAndUpdateBalance(adjustmentTx)
+    }
+    if (queueItems.isNotEmpty()) {
+      insertSyncQueueItems(queueItems)
+    }
+  }
+
+  @Transaction
+  suspend fun explainReconciliationWithTxAtomic(
+    tx: FinanceTransactionEntity,
+    updatedReconciliation: AccountReconciliationEntity,
+    updatedAdjustmentTx: FinanceTransactionEntity?,
+    softDeleteAdjustmentTxId: String? = null,
+    deletedAtMillis: Long = System.currentTimeMillis(),
+    newMerchant: MerchantEntity? = null,
+    queueItems: List<SyncQueueItemEntity>,
+  ) {
+    if (newMerchant != null) {
+      insertMerchant(newMerchant)
+    }
+    // tx has reconcilesGapId set, so computeBalanceDeltasForTx returns emptyMap() (no double balance deduction)
+    insertTransactionAndUpdateBalance(tx)
+    insertReconciliation(updatedReconciliation)
+    if (softDeleteAdjustmentTxId != null) {
+      softDeleteTransactionRaw(softDeleteAdjustmentTxId, deletedAtMillis)
+    } else if (updatedAdjustmentTx != null) {
+      updateTransactionRaw(updatedAdjustmentTx)
+    }
+    if (queueItems.isNotEmpty()) {
+      insertSyncQueueItems(queueItems)
+    }
+  }
+
   @Transaction
   suspend fun applyPullChangesAtomic(
     types: List<TransactionTypeEntity>,
@@ -485,6 +616,8 @@ interface FinanceDao {
     transactions: List<FinanceTransactionEntity>,
     budgets: List<BudgetEntity> = emptyList(),
     budgetItems: List<BudgetItemEntity> = emptyList(),
+    creditPlans: List<CreditInstallmentPlanEntity> = emptyList(),
+    reconciliations: List<AccountReconciliationEntity> = emptyList(),
   ) {
     if (types.isNotEmpty()) insertTypes(types)
     if (classifications.isNotEmpty()) insertClassifications(classifications)
@@ -495,10 +628,14 @@ interface FinanceDao {
     if (transactions.isNotEmpty()) insertTransactions(transactions)
     if (budgets.isNotEmpty()) insertBudgets(budgets)
     if (budgetItems.isNotEmpty()) insertBudgetItems(budgetItems)
+    if (creditPlans.isNotEmpty()) insertCreditPlans(creditPlans)
+    if (reconciliations.isNotEmpty()) insertReconciliations(reconciliations)
   }
 
   @Transaction
   suspend fun clearAllData() {
+    deleteAllReconciliations()
+    deleteAllCreditPlans()
     deleteAllBudgetItems()
     deleteAllBudgets()
     deleteAllTransactions()

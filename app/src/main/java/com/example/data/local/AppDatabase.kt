@@ -26,8 +26,10 @@ import kotlinx.coroutines.launch
       SyncSettingsEntity::class,
       BudgetEntity::class,
       BudgetItemEntity::class,
+      CreditInstallmentPlanEntity::class,
+      AccountReconciliationEntity::class,
     ],
-  version = 6,
+  version = 7,
   exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -613,6 +615,136 @@ abstract class AppDatabase : RoomDatabase() {
         }
       }
 
+    val MIGRATION_6_7: Migration =
+      object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+          // 1. Extend accounts with credit attributes
+          db.execSQL("ALTER TABLE accounts ADD COLUMN isCredit INTEGER NOT NULL DEFAULT 0")
+          db.execSQL("ALTER TABLE accounts ADD COLUMN creditSubtype TEXT")
+          db.execSQL("ALTER TABLE accounts ADD COLUMN creditLimitCents INTEGER")
+          db.execSQL("ALTER TABLE accounts ADD COLUMN cutoffDay INTEGER")
+          db.execSQL("ALTER TABLE accounts ADD COLUMN paymentDueDay INTEGER")
+          db.execSQL(
+            "UPDATE accounts SET isCredit = 1, creditSubtype = 'REVOLVING_CARD' WHERE UPPER(accountKind) = 'CREDIT'"
+          )
+
+          // 2. Extend scheduled_rules for installment rules
+          db.execSQL(
+            "ALTER TABLE scheduled_rules ADD COLUMN ruleKind TEXT NOT NULL DEFAULT 'RECURRING'"
+          )
+          db.execSQL("ALTER TABLE scheduled_rules ADD COLUMN installmentPlanId TEXT")
+          db.execSQL("ALTER TABLE scheduled_rules ADD COLUMN totalInstallments INTEGER")
+          db.execSQL(
+            "ALTER TABLE scheduled_rules ADD COLUMN executedInstallments INTEGER NOT NULL DEFAULT 0"
+          )
+          db.execSQL("ALTER TABLE scheduled_rules ADD COLUMN startFiscalPeriodKey TEXT")
+          db.execSQL("ALTER TABLE scheduled_rules ADD COLUMN autoExecute INTEGER NOT NULL DEFAULT 0")
+          db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_scheduled_rules_installmentPlanId ON scheduled_rules(installmentPlanId)"
+          )
+
+          // 3. Extend finance_transactions for credit, installments, and reconciliations
+          db.execSQL(
+            "ALTER TABLE finance_transactions ADD COLUMN transactionKind TEXT NOT NULL DEFAULT 'STANDARD'"
+          )
+          db.execSQL("ALTER TABLE finance_transactions ADD COLUMN targetAccountId TEXT")
+          db.execSQL("ALTER TABLE finance_transactions ADD COLUMN paymentMode TEXT")
+          db.execSQL("ALTER TABLE finance_transactions ADD COLUMN installmentsTotal INTEGER")
+          db.execSQL("ALTER TABLE finance_transactions ADD COLUMN gracePeriods INTEGER")
+          db.execSQL("ALTER TABLE finance_transactions ADD COLUMN totalPayableCents INTEGER")
+          db.execSQL("ALTER TABLE finance_transactions ADD COLUMN installmentPlanId TEXT")
+          db.execSQL("ALTER TABLE finance_transactions ADD COLUMN installmentNumber INTEGER")
+          db.execSQL(
+            "ALTER TABLE finance_transactions ADD COLUMN isLineReserveOnly INTEGER NOT NULL DEFAULT 0"
+          )
+          db.execSQL("ALTER TABLE finance_transactions ADD COLUMN principalPortionCents INTEGER")
+          db.execSQL("ALTER TABLE finance_transactions ADD COLUMN interestPortionCents INTEGER")
+          db.execSQL("ALTER TABLE finance_transactions ADD COLUMN reconciliationId TEXT")
+          db.execSQL("ALTER TABLE finance_transactions ADD COLUMN reconcilesGapId TEXT")
+          db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_finance_transactions_installmentPlanId ON finance_transactions(installmentPlanId)"
+          )
+          db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_finance_transactions_reconciliationId ON finance_transactions(reconciliationId)"
+          )
+
+          // 4. Create credit_installment_plans
+          db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS credit_installment_plans (
+              id TEXT NOT NULL PRIMARY KEY,
+              accountId TEXT NOT NULL,
+              originTransactionId TEXT NOT NULL,
+              paymentMode TEXT NOT NULL,
+              principalCents INTEGER NOT NULL,
+              totalPayableCents INTEGER NOT NULL,
+              installmentsTotal INTEGER NOT NULL,
+              gracePeriods INTEGER NOT NULL,
+              executedInstallments INTEGER NOT NULL,
+              nextExecutionPeriodKey TEXT,
+              status TEXT NOT NULL,
+              createdAtMillis INTEGER NOT NULL,
+              updatedAtMillis INTEGER NOT NULL,
+              deletedAtMillis INTEGER
+            )
+            """.trimIndent()
+          )
+          db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_credit_installment_plans_accountId ON credit_installment_plans(accountId)"
+          )
+          db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_credit_installment_plans_originTransactionId ON credit_installment_plans(originTransactionId)"
+          )
+          db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_credit_installment_plans_status ON credit_installment_plans(status)"
+          )
+          db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_credit_installment_plans_deletedAtMillis ON credit_installment_plans(deletedAtMillis)"
+          )
+
+          // 5. Create account_reconciliations
+          db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS account_reconciliations (
+              id TEXT NOT NULL PRIMARY KEY,
+              accountId TEXT NOT NULL,
+              reconciliationKind TEXT NOT NULL,
+              operationEpochDay INTEGER NOT NULL,
+              fiscalPeriodKey TEXT NOT NULL,
+              previousBalanceCents INTEGER NOT NULL,
+              declaredBalanceCents INTEGER NOT NULL,
+              discrepancyCents INTEGER NOT NULL,
+              absDiscrepancyCents INTEGER NOT NULL,
+              explainedCents INTEGER NOT NULL,
+              remainingUnexplainedCents INTEGER NOT NULL,
+              status TEXT NOT NULL,
+              adjustmentTransactionId TEXT,
+              syncStatus TEXT NOT NULL,
+              syncedAtMillis INTEGER,
+              createdAtMillis INTEGER NOT NULL,
+              updatedAtMillis INTEGER NOT NULL,
+              deletedAtMillis INTEGER
+            )
+            """.trimIndent()
+          )
+          db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_account_reconciliations_accountId ON account_reconciliations(accountId)"
+          )
+          db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_account_reconciliations_fiscalPeriodKey ON account_reconciliations(fiscalPeriodKey)"
+          )
+          db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_account_reconciliations_status ON account_reconciliations(status)"
+          )
+          db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_account_reconciliations_operationEpochDay ON account_reconciliations(operationEpochDay)"
+          )
+          db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_account_reconciliations_deletedAtMillis ON account_reconciliations(deletedAtMillis)"
+          )
+        }
+      }
+
     fun getInstance(context: Context): AppDatabase {
       return INSTANCE
         ?: synchronized(this) {
@@ -628,6 +760,7 @@ abstract class AppDatabase : RoomDatabase() {
                 MIGRATION_3_4,
                 MIGRATION_4_5,
                 MIGRATION_5_6,
+                MIGRATION_6_7,
               )
               .addCallback(
                 object : Callback() {

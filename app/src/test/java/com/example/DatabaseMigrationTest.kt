@@ -197,7 +197,7 @@ class DatabaseMigrationTest {
       }
     helper.writableDatabase.close()
 
-    // 2. Open with Room v6 + MIGRATION_3_4 + MIGRATION_4_5 + MIGRATION_5_6 (runs Room's strict schema validation!)
+    // 2. Open with Room v7 + MIGRATION_3_4 .. MIGRATION_6_7 (runs Room's strict schema validation!)
     val migratedDb =
       Room.databaseBuilder(context, AppDatabase::class.java, dbName)
         .addMigrations(
@@ -206,6 +206,7 @@ class DatabaseMigrationTest {
           AppDatabase.MIGRATION_3_4,
           AppDatabase.MIGRATION_4_5,
           AppDatabase.MIGRATION_5_6,
+          AppDatabase.MIGRATION_6_7,
         )
         .allowMainThreadQueries()
         .build()

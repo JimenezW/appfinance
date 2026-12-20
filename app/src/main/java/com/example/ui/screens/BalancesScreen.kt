@@ -97,6 +97,7 @@ fun BalancesScreen(
   onUpdateTransaction: (FinanceTransactionEntity, FinanceTransactionEntity) -> Unit,
   onDeleteTransaction: (FinanceTransactionEntity) -> Unit,
   onNavigateToCapture: () -> Unit,
+  onPayCreditAccount: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val financeColors = LocalFinanceColors.current
@@ -143,6 +144,16 @@ fun BalancesScreen(
           periodIncomeCents = state.periodIncomeCents,
           periodExpenseCents = state.periodExpenseCents,
         )
+      }
+
+      // Credit Summary, Cards & Active Installment Plans
+      if (state.creditAccounts.isNotEmpty() || state.allCreditPlans.any { it.status == com.example.data.local.CreditPlanStatuses.ACTIVE }) {
+        item {
+          CreditSummaryAndPlansSection(
+            state = state,
+            onPayCreditAccount = onPayCreditAccount,
+          )
+        }
       }
 
       // Download Financial Statement PDF button
@@ -853,6 +864,14 @@ private fun TransactionRowCard(
             SyncStatus.FAILED -> "Reintentar sync" to financeColors.expenseAccent
             else -> "Pendiente Wi-Fi" to financeColors.pendingAccent
           }
+        if (item.isInformativeOnly) {
+          Text(
+            text = "INFORMATIVO",
+            style = MaterialTheme.typography.labelSmall,
+            color = financeColors.periodAccent,
+            fontWeight = FontWeight.Bold,
+          )
+        }
         Text(
           text = syncLabel,
           style = MaterialTheme.typography.labelSmall,
@@ -1141,5 +1160,192 @@ private fun EditTransactionBottomSheet(
       },
       dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancelar") } },
     )
+  }
+}
+
+@Composable
+private fun CreditSummaryAndPlansSection(
+  state: FinanceUiState,
+  onPayCreditAccount: (String) -> Unit,
+) {
+  val financeColors = LocalFinanceColors.current
+  val totals = state.creditTotals
+  val activePlans =
+    state.allCreditPlans.filter { it.status == com.example.data.local.CreditPlanStatuses.ACTIVE }
+
+  Surface(
+    modifier = Modifier.fillMaxWidth().testTag("credit_summary_section"),
+    shape = RoundedCornerShape(16.dp),
+    color = MaterialTheme.colorScheme.surface,
+    border = BorderStroke(1.dp, financeColors.cardBorder),
+  ) {
+    Column(
+      modifier = Modifier.padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text(
+        text = "Crédito, Deuda y Parcialidades",
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold,
+      )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Column {
+          Text(
+            "Liquidez Real",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            FiscalPeriodCalculator.formatMxn(totals.liquidityCents),
+            fontFamily = MonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            color = financeColors.incomeAccent,
+          )
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+          Text(
+            "Deuda Crédito",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            FiscalPeriodCalculator.formatMxn(totals.totalDebtCents),
+            fontFamily = MonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            color = financeColors.expenseAccent,
+          )
+        }
+        Column(horizontalAlignment = Alignment.End) {
+          Text(
+            "Patrimonio Neto",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            FiscalPeriodCalculator.formatMxn(totals.netWorthCents),
+            fontFamily = MonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            color =
+              if (totals.netWorthCents < 0L) financeColors.expenseAccent
+              else MaterialTheme.colorScheme.onSurface,
+          )
+        }
+      }
+
+      state.creditAccounts.forEach { acc ->
+        val debt = com.example.domain.CreditAndReconciliationRules.debtCents(acc)
+        val avail = com.example.domain.CreditAndReconciliationRules.availableCreditCents(acc)
+        val utilPct = com.example.domain.CreditAndReconciliationRules.utilizationPercent(acc)
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = financeColors.subtleSurface,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = acc.name,
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.SemiBold,
+                )
+                val datesInfo =
+                  listOfNotNull(
+                    acc.cutoffDay?.let { "Corte día $it" },
+                    acc.paymentDueDay?.let { "Pago día $it" },
+                  ).joinToString(" • ")
+                if (datesInfo.isNotEmpty()) {
+                  Text(
+                    text = datesInfo,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+              OutlinedButton(
+                onClick = { onPayCreditAccount(acc.id) },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+              ) {
+                Text("Pagar", style = MaterialTheme.typography.labelMedium)
+              }
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text(
+                text = "Deuda: ${FiscalPeriodCalculator.formatMxn(debt)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = financeColors.expenseAccent,
+                fontFamily = MonoFontFamily,
+              )
+              Text(
+                text = "Disp: ${FiscalPeriodCalculator.formatMxn(avail)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = financeColors.incomeAccent,
+                fontFamily = MonoFontFamily,
+              )
+            }
+            if (utilPct != null && acc.creditLimitCents != null && acc.creditLimitCents > 0L) {
+              LinearProgressIndicator(
+                progress = { (utilPct / 100.0).toFloat().coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                color =
+                  if (utilPct >= 80.0) financeColors.expenseAccent else financeColors.periodAccent,
+              )
+            }
+          }
+        }
+      }
+
+      if (activePlans.isNotEmpty()) {
+        Text(
+          text = "Planes en Parcialidades Activos (${activePlans.size})",
+          style = MaterialTheme.typography.labelMedium,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        activePlans.forEach { plan ->
+          val accLabel = state.accountsById[plan.accountId]?.shortLabel ?: "Crédito"
+          val monthly = plan.totalPayableCents / plan.installmentsTotal.coerceAtLeast(1)
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "$accLabel • ${plan.paymentMode} (${plan.executedInstallments}/${plan.installmentsTotal})",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+              )
+              plan.nextExecutionPeriodKey?.let { next ->
+                Text(
+                  text = "Próxima cuota: $next",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+            Text(
+              text = "${FiscalPeriodCalculator.formatMxn(monthly)}/mes",
+              fontFamily = MonoFontFamily,
+              style = MaterialTheme.typography.bodySmall,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
+        }
+      }
+    }
   }
 }

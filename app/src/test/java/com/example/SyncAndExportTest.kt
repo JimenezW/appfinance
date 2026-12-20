@@ -412,8 +412,8 @@ class SyncAndExportTest {
     assertEquals(SyncPhase.SYNCED, result.phase)
     assertEquals(6, result.lastPulledCount)
     assertEquals(1, repository.transactions.first().size)
-    assertEquals(14, repository.classifications.first().size)
-    assertEquals(66, repository.details.first().size)
+    assertEquals(16, repository.classifications.first().size)
+    assertEquals(71, repository.details.first().size)
   }
 
   @Test
@@ -574,5 +574,130 @@ class SyncAndExportTest {
     assertEquals("MisFinanzas_EstadoCuenta_2026-11.pdf", success.fileName)
     assertEquals(4, success.pages)
     assertEquals(pdfSample.size, success.bytes.size)
+  }
+
+  @Test
+  fun offlineReconciliation_andRetroactiveExplain_enqueueCorrectBatchAndPreserveBalance() = runTest {
+    val cashAcc =
+      repository.accounts.first().first {
+        it.accountKind.equals(com.example.data.local.AccountKinds.CASH, ignoreCase = true)
+      }
+    repository.saveAccount(cashAcc.copy(balanceCents = 100_000L))
+    val seededCash = repository.accounts.first().first { it.id == cashAcc.id }
+    assertEquals(100_000L, seededCash.balanceCents)
+
+    // 1. Reconcile $1,000 -> $150 (missing $850)
+    val rec =
+      repository.recordReconciliation(
+        account = seededCash,
+        reconciliationKind = com.example.data.local.ReconciliationKinds.CASH,
+        declaredBalanceCents = 15_000L,
+        operationEpochDay = 20_770L,
+      )
+    val afterRecCash = repository.accounts.first().first { it.id == cashAcc.id }
+    assertEquals(15_000L, afterRecCash.balanceCents)
+    assertEquals(-85_000L, rec.discrepancyCents)
+    assertEquals(com.example.data.local.ReconciliationStatuses.UNEXPLAINED, rec.status)
+
+    // 2. Retroactively explain $200 food expense -> balance stays $150!
+    val cls = repository.classifications.first().first { TransactionTypes.isExpense(it.typeId) }
+    val det = repository.details.first().first { it.classificationId == cls.id }
+    repository.explainReconciliationWithTransaction(
+      reconciliation = rec,
+      tx =
+        FinanceTransactionEntity(
+          createdAtMillis = 1_700_000_000_000L,
+          operationEpochDay = 20_769L,
+          fiscalPeriodKey = "2026-11",
+          fiscalPeriodLabel = "nov 2026",
+          typeId = TransactionTypes.GASTO_UUID,
+          classificationId = cls.id,
+          detailId = det.id,
+          accountId = cashAcc.id,
+          amountCents = 20_000L,
+        ),
+    )
+
+    val afterExplainCash = repository.accounts.first().first { it.id == cashAcc.id }
+    assertEquals(15_000L, afterExplainCash.balanceCents) // unchanged!
+    val updatedRec = repository.reconciliations.first().first { it.id == rec.id }
+    assertEquals(20_000L, updatedRec.explainedCents)
+    assertEquals(65_000L, updatedRec.remainingUnexplainedCents)
+    assertEquals(com.example.data.local.ReconciliationStatuses.PARTIALLY_EXPLAINED, updatedRec.status)
+
+    val syncManager =
+      SyncManager(
+        dao = db.financeDao(),
+        transport =
+          object : SyncTransport {
+            override suspend fun postJson(
+              endpointUrl: String,
+              jsonPayload: String,
+              authContext: com.example.data.security.DeviceAuthContext,
+              idempotencyKey: String?,
+            ): SyncTransportResult = SyncTransportResult.Success(200, """{"success":true}""")
+
+            override suspend fun getJson(
+              endpointUrl: String,
+              authContext: com.example.data.security.DeviceAuthContext,
+            ): SyncTransportResult = SyncTransportResult.Success(200, """{"success":true}""")
+          },
+      )
+    val batch = syncManager.previewPendingBatchPayload()
+    val root = JSONObject(batch.jsonString)
+    val recsJson = root.getJSONArray("reconciliations")
+    assertEquals(1, recsJson.length())
+    assertEquals(rec.id, recsJson.getJSONObject(0).getString("id"))
+    assertEquals(15_000L, recsJson.getJSONObject(0).getLong("declaredBalanceCents"))
+
+    val txsJson = root.getJSONArray("capturedTransactions")
+    assertEquals(1, txsJson.length()) // bridge tx is SYNCED, only real tx is uploaded
+    assertEquals(rec.id, txsJson.getJSONObject(0).getString("reconcilesGapId"))
+  }
+
+  @Test
+  fun offlineMsiPurchase_reservesCreditOnceAndMaterializesPlanAndFirstChild() = runTest {
+    val creditAcc =
+      repository.accounts.first().first { it.effectiveIsCredit }.copy(
+        isActive = true,
+        creditLimitCents = 1_000_000L,
+        balanceCents = 1_000_000L,
+      )
+    repository.saveAccount(creditAcc)
+
+    val cls = repository.classifications.first().first { TransactionTypes.isExpense(it.typeId) }
+    val det = repository.details.first().first { it.classificationId == cls.id }
+
+    repository.recordTransaction(
+      FinanceTransactionEntity(
+        createdAtMillis = 1_700_000_000_000L,
+        operationEpochDay = 20_770L,
+        fiscalPeriodKey = "2026-11",
+        fiscalPeriodLabel = "nov 2026",
+        typeId = TransactionTypes.GASTO_UUID,
+        classificationId = cls.id,
+        detailId = det.id,
+        accountId = creditAcc.id,
+        amountCents = 30_000L, // $300 in 3 MSI
+        paymentMode = com.example.data.local.PaymentModes.MSI,
+        installmentsTotal = 3,
+        gracePeriods = 0,
+        totalPayableCents = 30_000L,
+      )
+    )
+
+    val updatedCredit = repository.accounts.first().first { it.id == creditAcc.id }
+    // Reserved $300 once (child 1/3 has delta 0 on capital)
+    assertEquals(970_000L, updatedCredit.balanceCents)
+
+    val plans = repository.creditPlans.first()
+    assertEquals(1, plans.size)
+    assertEquals(1, plans.first().executedInstallments)
+    assertEquals("2026-12", plans.first().nextExecutionPeriodKey)
+
+    val txs = repository.transactions.first()
+    assertEquals(2, txs.size) // origin reserve + child 1/3
+    assertTrue(txs.any { it.isLineReserveOnly && it.amountCents == 30_000L })
+    assertTrue(txs.any { it.installmentNumber == 1 && it.amountCents == 10_000L })
   }
 }

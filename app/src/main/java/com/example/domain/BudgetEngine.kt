@@ -295,11 +295,15 @@ object BudgetEngine {
       }
     }
 
-    // 2. Aggregate real transactions for this period (excluding internal withdrawals)
+    // 2. Aggregate real transactions for this period (excluding internal withdrawals, credit payments, balance adjustments, and line reserves)
     val periodTxs =
       transactions.filter { tx ->
         tx.deletedAtMillis == null &&
           tx.fiscalPeriodKey == period.key &&
+          !tx.isLineReserveOnly &&
+          tx.transactionKind != com.example.data.local.TransactionKinds.CREDIT_PAYMENT &&
+          tx.transactionKind != com.example.data.local.TransactionKinds.BALANCE_ADJUSTMENT &&
+          tx.transactionKind != com.example.data.local.TransactionKinds.INTERNAL_WITHDRAWAL &&
           !WithdrawalTransferRule.isWithdrawalTransaction(tx, classificationsById, detailsById)
       }
 
@@ -323,14 +327,30 @@ object BudgetEngine {
     val activeRules = scheduledRules.filter { it.deletedAtMillis == null && it.isActive }
     val pendingScheduledExpenseCents =
       activeRules
-        .filter {
-          TransactionTypes.isExpense(it.typeId) && it.lastConfirmedPeriodKey != period.key
+        .filter { rule ->
+          if (!TransactionTypes.isExpense(rule.typeId) || rule.lastConfirmedPeriodKey == period.key) {
+            return@filter false
+          }
+          if (rule.ruleKind == com.example.data.local.ScheduledRuleKinds.INSTALLMENT) {
+            val startKey = rule.startFiscalPeriodKey
+            if (startKey != null && startKey > period.key) {
+              return@filter false // Still in grace period
+            }
+            val total = rule.totalInstallments ?: Int.MAX_VALUE
+            if (rule.executedInstallments >= total) {
+              return@filter false
+            }
+          }
+          true
         }
         .sumOf { it.amountCents }
 
     val autoExpectedIncomeCents =
       activeRules
-        .filter { TransactionTypes.isIncome(it.typeId) }
+        .filter {
+          it.ruleKind != com.example.data.local.ScheduledRuleKinds.INSTALLMENT &&
+            TransactionTypes.isIncome(it.typeId)
+        }
         .sumOf { it.amountCents }
 
     val expectedIncomeCents = resolvedBudget?.expectedIncomeCents ?: autoExpectedIncomeCents
@@ -447,7 +467,12 @@ object BudgetEngine {
     val budgetedClassIds = categoryEvaluations.map { it.classificationId }.toSet()
     val unbudgetedCategories =
       spentByClassification
-        .filter { (clsId, spent) -> clsId !in budgetedClassIds && spent > 0L }
+        .filter { (clsId, spent) ->
+          val clsName = classificationsById[clsId]?.name
+          clsId !in budgetedClassIds &&
+            spent > 0L &&
+            !WithdrawalTransferRule.normalizeToken(clsName).equals("ajuste")
+        }
         .map { (clsId, spent) ->
           UnbudgetedCategoryEvaluation(
             classificationId = clsId,
@@ -607,9 +632,15 @@ object BudgetEngine {
 
     transactions
       .filter { tx ->
+        val clsName = classificationsById[tx.classificationId]?.name
         tx.deletedAtMillis == null &&
           tx.fiscalPeriodKey in periodSet &&
           TransactionTypes.isExpense(tx.typeId) &&
+          !tx.isLineReserveOnly &&
+          tx.transactionKind != com.example.data.local.TransactionKinds.CREDIT_PAYMENT &&
+          tx.transactionKind != com.example.data.local.TransactionKinds.BALANCE_ADJUSTMENT &&
+          tx.transactionKind != com.example.data.local.TransactionKinds.INTERNAL_WITHDRAWAL &&
+          !WithdrawalTransferRule.normalizeToken(clsName).equals("ajuste") &&
           !WithdrawalTransferRule.isWithdrawalTransaction(tx, classificationsById, detailsById)
       }
       .forEach { tx ->
