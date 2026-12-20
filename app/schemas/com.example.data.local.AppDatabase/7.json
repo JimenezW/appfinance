@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 7,
-    "identityHash": "4829ae41e66f1586a6678072bb2468b0",
+    "identityHash": "7702660697e1225a313726fc49cc0d98",
     "entities": [
       {
         "tableName": "transaction_types",
@@ -248,7 +248,7 @@
       },
       {
         "tableName": "accounts",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `shortLabel` TEXT NOT NULL, `balanceCents` INTEGER NOT NULL, `currency` TEXT NOT NULL, `accountKind` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `isActive` INTEGER NOT NULL, `isPinned` INTEGER NOT NULL, `isDefault` INTEGER NOT NULL, `deletedAtMillis` INTEGER, `isCredit` INTEGER NOT NULL, `creditSubtype` TEXT, `creditLimitCents` INTEGER, `cutoffDay` INTEGER, `paymentDueDay` INTEGER, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `shortLabel` TEXT NOT NULL, `balanceCents` INTEGER NOT NULL, `currency` TEXT NOT NULL, `accountKind` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `isActive` INTEGER NOT NULL, `isPinned` INTEGER NOT NULL, `isDefault` INTEGER NOT NULL, `deletedAtMillis` INTEGER, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -313,32 +313,6 @@
           {
             "fieldPath": "deletedAtMillis",
             "columnName": "deletedAtMillis",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "isCredit",
-            "columnName": "isCredit",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "creditSubtype",
-            "columnName": "creditSubtype",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "creditLimitCents",
-            "columnName": "creditLimitCents",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "cutoffDay",
-            "columnName": "cutoffDay",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "paymentDueDay",
-            "columnName": "paymentDueDay",
             "affinity": "INTEGER"
           }
         ],
@@ -426,7 +400,7 @@
       },
       {
         "tableName": "scheduled_rules",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `typeId` TEXT NOT NULL, `classificationId` TEXT NOT NULL, `detailId` TEXT NOT NULL, `accountId` TEXT NOT NULL, `merchantName` TEXT, `amountCents` INTEGER NOT NULL, `dayOfMonth` INTEGER NOT NULL, `isEndOfMonth` INTEGER NOT NULL, `isActive` INTEGER NOT NULL, `lastConfirmedPeriodKey` TEXT, `snoozedUntilEpochDay` INTEGER, `isDefault` INTEGER NOT NULL, `deletedAtMillis` INTEGER, `ruleKind` TEXT NOT NULL, `installmentPlanId` TEXT, `totalInstallments` INTEGER, `executedInstallments` INTEGER NOT NULL, `startFiscalPeriodKey` TEXT, `autoExecute` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `typeId` TEXT NOT NULL, `classificationId` TEXT NOT NULL, `detailId` TEXT NOT NULL, `accountId` TEXT NOT NULL, `merchantName` TEXT, `amountCents` INTEGER NOT NULL, `dayOfMonth` INTEGER NOT NULL, `isEndOfMonth` INTEGER NOT NULL, `isActive` INTEGER NOT NULL, `lastConfirmedPeriodKey` TEXT, `snoozedUntilEpochDay` INTEGER, `isDefault` INTEGER NOT NULL, `deletedAtMillis` INTEGER, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -513,39 +487,6 @@
             "fieldPath": "deletedAtMillis",
             "columnName": "deletedAtMillis",
             "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "ruleKind",
-            "columnName": "ruleKind",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "installmentPlanId",
-            "columnName": "installmentPlanId",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "totalInstallments",
-            "columnName": "totalInstallments",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "executedInstallments",
-            "columnName": "executedInstallments",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "startFiscalPeriodKey",
-            "columnName": "startFiscalPeriodKey",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "autoExecute",
-            "columnName": "autoExecute",
-            "affinity": "INTEGER",
-            "notNull": true
           }
         ],
         "primaryKey": {
@@ -563,21 +504,12 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_scheduled_rules_deletedAtMillis` ON `${TABLE_NAME}` (`deletedAtMillis`)"
-          },
-          {
-            "name": "index_scheduled_rules_installmentPlanId",
-            "unique": false,
-            "columnNames": [
-              "installmentPlanId"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_scheduled_rules_installmentPlanId` ON `${TABLE_NAME}` (`installmentPlanId`)"
           }
         ]
       },
       {
         "tableName": "finance_transactions",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `createdAtMillis` INTEGER NOT NULL, `operationEpochDay` INTEGER NOT NULL, `fiscalPeriodKey` TEXT NOT NULL, `fiscalPeriodLabel` TEXT NOT NULL, `typeId` TEXT NOT NULL, `classificationId` TEXT NOT NULL, `detailId` TEXT NOT NULL, `accountId` TEXT NOT NULL, `merchantName` TEXT, `amountCents` INTEGER NOT NULL, `note` TEXT, `updatedAtMillis` INTEGER NOT NULL, `syncStatus` TEXT NOT NULL, `syncedAtMillis` INTEGER, `isDefault` INTEGER NOT NULL, `deletedAtMillis` INTEGER, `transactionKind` TEXT NOT NULL, `targetAccountId` TEXT, `paymentMode` TEXT, `installmentsTotal` INTEGER, `gracePeriods` INTEGER, `totalPayableCents` INTEGER, `installmentPlanId` TEXT, `installmentNumber` INTEGER, `isLineReserveOnly` INTEGER NOT NULL, `principalPortionCents` INTEGER, `interestPortionCents` INTEGER, `reconciliationId` TEXT, `reconcilesGapId` TEXT, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `createdAtMillis` INTEGER NOT NULL, `operationEpochDay` INTEGER NOT NULL, `fiscalPeriodKey` TEXT NOT NULL, `fiscalPeriodLabel` TEXT NOT NULL, `typeId` TEXT NOT NULL, `classificationId` TEXT NOT NULL, `detailId` TEXT NOT NULL, `accountId` TEXT NOT NULL, `merchantName` TEXT, `amountCents` INTEGER NOT NULL, `note` TEXT, `updatedAtMillis` INTEGER NOT NULL, `syncStatus` TEXT NOT NULL, `syncedAtMillis` INTEGER, `isDefault` INTEGER NOT NULL, `deletedAtMillis` INTEGER, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -676,73 +608,6 @@
             "fieldPath": "deletedAtMillis",
             "columnName": "deletedAtMillis",
             "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "transactionKind",
-            "columnName": "transactionKind",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "targetAccountId",
-            "columnName": "targetAccountId",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "paymentMode",
-            "columnName": "paymentMode",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "installmentsTotal",
-            "columnName": "installmentsTotal",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "gracePeriods",
-            "columnName": "gracePeriods",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "totalPayableCents",
-            "columnName": "totalPayableCents",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "installmentPlanId",
-            "columnName": "installmentPlanId",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "installmentNumber",
-            "columnName": "installmentNumber",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "isLineReserveOnly",
-            "columnName": "isLineReserveOnly",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "principalPortionCents",
-            "columnName": "principalPortionCents",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "interestPortionCents",
-            "columnName": "interestPortionCents",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "reconciliationId",
-            "columnName": "reconciliationId",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "reconcilesGapId",
-            "columnName": "reconcilesGapId",
-            "affinity": "TEXT"
           }
         ],
         "primaryKey": {
@@ -778,24 +643,6 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_finance_transactions_accountId` ON `${TABLE_NAME}` (`accountId`)"
-          },
-          {
-            "name": "index_finance_transactions_installmentPlanId",
-            "unique": false,
-            "columnNames": [
-              "installmentPlanId"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_finance_transactions_installmentPlanId` ON `${TABLE_NAME}` (`installmentPlanId`)"
-          },
-          {
-            "name": "index_finance_transactions_reconciliationId",
-            "unique": false,
-            "columnNames": [
-              "reconciliationId"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_finance_transactions_reconciliationId` ON `${TABLE_NAME}` (`reconciliationId`)"
           },
           {
             "name": "index_finance_transactions_deletedAtMillis",
@@ -905,7 +752,7 @@
       },
       {
         "tableName": "sync_settings",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `deviceId` TEXT NOT NULL, `apiEndpointUrl` TEXT NOT NULL, `apiAuthToken` TEXT NOT NULL, `enrollmentToken` TEXT NOT NULL, `isDeviceEnrolled` INTEGER NOT NULL, `isDeviceRevoked` INTEGER NOT NULL, `autoSyncOnWifi` INTEGER NOT NULL, `deviceLabel` TEXT NOT NULL, `lastSuccessfulSyncMillis` INTEGER, `lastAttemptMillis` INTEGER, `lastSyncServerMillis` INTEGER NOT NULL, `lastSyncMessage` TEXT, `lastPullSuccessMillis` INTEGER NOT NULL, `nextAllowedAttemptMillis` INTEGER NOT NULL, `consecutiveFailures` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `deviceId` TEXT NOT NULL, `apiEndpointUrl` TEXT NOT NULL, `apiAuthToken` TEXT NOT NULL, `enrollmentToken` TEXT NOT NULL, `isDeviceEnrolled` INTEGER NOT NULL, `isDeviceRevoked` INTEGER NOT NULL, `autoSyncOnWifi` INTEGER NOT NULL, `deviceLabel` TEXT NOT NULL, `lastSuccessfulSyncMillis` INTEGER, `lastAttemptMillis` INTEGER, `lastSyncServerMillis` INTEGER NOT NULL, `lastSyncMessage` TEXT, `lastPullSuccessMillis` INTEGER NOT NULL, `nextAllowedAttemptMillis` INTEGER NOT NULL, `consecutiveFailures` INTEGER NOT NULL, `ownerId` TEXT, `recoveryAlias` TEXT, `hasRecoveryConfigured` INTEGER NOT NULL, `deviceStatus` TEXT NOT NULL, `enrolledAtMillis` INTEGER, `lastStatusCheckMillis` INTEGER, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -999,6 +846,38 @@
             "columnName": "consecutiveFailures",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "ownerId",
+            "columnName": "ownerId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "recoveryAlias",
+            "columnName": "recoveryAlias",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "hasRecoveryConfigured",
+            "columnName": "hasRecoveryConfigured",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceStatus",
+            "columnName": "deviceStatus",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "enrolledAtMillis",
+            "columnName": "enrolledAtMillis",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastStatusCheckMillis",
+            "columnName": "lastStatusCheckMillis",
+            "affinity": "INTEGER"
           }
         ],
         "primaryKey": {
@@ -1232,307 +1111,11 @@
             ]
           }
         ]
-      },
-      {
-        "tableName": "credit_installment_plans",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `accountId` TEXT NOT NULL, `originTransactionId` TEXT NOT NULL, `paymentMode` TEXT NOT NULL, `principalCents` INTEGER NOT NULL, `totalPayableCents` INTEGER NOT NULL, `installmentsTotal` INTEGER NOT NULL, `gracePeriods` INTEGER NOT NULL, `executedInstallments` INTEGER NOT NULL, `nextExecutionPeriodKey` TEXT, `status` TEXT NOT NULL, `createdAtMillis` INTEGER NOT NULL, `updatedAtMillis` INTEGER NOT NULL, `deletedAtMillis` INTEGER, PRIMARY KEY(`id`))",
-        "fields": [
-          {
-            "fieldPath": "id",
-            "columnName": "id",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "accountId",
-            "columnName": "accountId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "originTransactionId",
-            "columnName": "originTransactionId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "paymentMode",
-            "columnName": "paymentMode",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "principalCents",
-            "columnName": "principalCents",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "totalPayableCents",
-            "columnName": "totalPayableCents",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "installmentsTotal",
-            "columnName": "installmentsTotal",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "gracePeriods",
-            "columnName": "gracePeriods",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "executedInstallments",
-            "columnName": "executedInstallments",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "nextExecutionPeriodKey",
-            "columnName": "nextExecutionPeriodKey",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "status",
-            "columnName": "status",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "createdAtMillis",
-            "columnName": "createdAtMillis",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "updatedAtMillis",
-            "columnName": "updatedAtMillis",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "deletedAtMillis",
-            "columnName": "deletedAtMillis",
-            "affinity": "INTEGER"
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "id"
-          ]
-        },
-        "indices": [
-          {
-            "name": "index_credit_installment_plans_accountId",
-            "unique": false,
-            "columnNames": [
-              "accountId"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_credit_installment_plans_accountId` ON `${TABLE_NAME}` (`accountId`)"
-          },
-          {
-            "name": "index_credit_installment_plans_originTransactionId",
-            "unique": false,
-            "columnNames": [
-              "originTransactionId"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_credit_installment_plans_originTransactionId` ON `${TABLE_NAME}` (`originTransactionId`)"
-          },
-          {
-            "name": "index_credit_installment_plans_status",
-            "unique": false,
-            "columnNames": [
-              "status"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_credit_installment_plans_status` ON `${TABLE_NAME}` (`status`)"
-          },
-          {
-            "name": "index_credit_installment_plans_deletedAtMillis",
-            "unique": false,
-            "columnNames": [
-              "deletedAtMillis"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_credit_installment_plans_deletedAtMillis` ON `${TABLE_NAME}` (`deletedAtMillis`)"
-          }
-        ]
-      },
-      {
-        "tableName": "account_reconciliations",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `accountId` TEXT NOT NULL, `reconciliationKind` TEXT NOT NULL, `operationEpochDay` INTEGER NOT NULL, `fiscalPeriodKey` TEXT NOT NULL, `previousBalanceCents` INTEGER NOT NULL, `declaredBalanceCents` INTEGER NOT NULL, `discrepancyCents` INTEGER NOT NULL, `absDiscrepancyCents` INTEGER NOT NULL, `explainedCents` INTEGER NOT NULL, `remainingUnexplainedCents` INTEGER NOT NULL, `status` TEXT NOT NULL, `adjustmentTransactionId` TEXT, `syncStatus` TEXT NOT NULL, `syncedAtMillis` INTEGER, `createdAtMillis` INTEGER NOT NULL, `updatedAtMillis` INTEGER NOT NULL, `deletedAtMillis` INTEGER, PRIMARY KEY(`id`))",
-        "fields": [
-          {
-            "fieldPath": "id",
-            "columnName": "id",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "accountId",
-            "columnName": "accountId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "reconciliationKind",
-            "columnName": "reconciliationKind",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "operationEpochDay",
-            "columnName": "operationEpochDay",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "fiscalPeriodKey",
-            "columnName": "fiscalPeriodKey",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "previousBalanceCents",
-            "columnName": "previousBalanceCents",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "declaredBalanceCents",
-            "columnName": "declaredBalanceCents",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "discrepancyCents",
-            "columnName": "discrepancyCents",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "absDiscrepancyCents",
-            "columnName": "absDiscrepancyCents",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "explainedCents",
-            "columnName": "explainedCents",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "remainingUnexplainedCents",
-            "columnName": "remainingUnexplainedCents",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "status",
-            "columnName": "status",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "adjustmentTransactionId",
-            "columnName": "adjustmentTransactionId",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "syncStatus",
-            "columnName": "syncStatus",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "syncedAtMillis",
-            "columnName": "syncedAtMillis",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "createdAtMillis",
-            "columnName": "createdAtMillis",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "updatedAtMillis",
-            "columnName": "updatedAtMillis",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "deletedAtMillis",
-            "columnName": "deletedAtMillis",
-            "affinity": "INTEGER"
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "id"
-          ]
-        },
-        "indices": [
-          {
-            "name": "index_account_reconciliations_accountId",
-            "unique": false,
-            "columnNames": [
-              "accountId"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_account_reconciliations_accountId` ON `${TABLE_NAME}` (`accountId`)"
-          },
-          {
-            "name": "index_account_reconciliations_fiscalPeriodKey",
-            "unique": false,
-            "columnNames": [
-              "fiscalPeriodKey"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_account_reconciliations_fiscalPeriodKey` ON `${TABLE_NAME}` (`fiscalPeriodKey`)"
-          },
-          {
-            "name": "index_account_reconciliations_status",
-            "unique": false,
-            "columnNames": [
-              "status"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_account_reconciliations_status` ON `${TABLE_NAME}` (`status`)"
-          },
-          {
-            "name": "index_account_reconciliations_operationEpochDay",
-            "unique": false,
-            "columnNames": [
-              "operationEpochDay"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_account_reconciliations_operationEpochDay` ON `${TABLE_NAME}` (`operationEpochDay`)"
-          },
-          {
-            "name": "index_account_reconciliations_deletedAtMillis",
-            "unique": false,
-            "columnNames": [
-              "deletedAtMillis"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_account_reconciliations_deletedAtMillis` ON `${TABLE_NAME}` (`deletedAtMillis`)"
-          }
-        ]
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '4829ae41e66f1586a6678072bb2468b0')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '7702660697e1225a313726fc49cc0d98')"
     ]
   }
 }

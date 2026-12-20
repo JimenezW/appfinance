@@ -173,6 +173,14 @@ object SyncUrlHelper {
     val clean = periodKey?.trim().orEmpty()
     return if (clean.isNotEmpty()) "$base?periodKey=$clean" else base
   }
+
+  fun deviceRegisterUrl(rawUrl: String): String =
+    "${normalizeBaseUrl(rawUrl)}/api/v1/devices/register"
+
+  fun deviceMeUrl(rawUrl: String): String = "${normalizeBaseUrl(rawUrl)}/api/v1/devices/me"
+
+  fun deviceRecoverUrl(rawUrl: String): String =
+    "${normalizeBaseUrl(rawUrl)}/api/v1/devices/recover"
 }
 
 class OkHttpSyncTransport(
